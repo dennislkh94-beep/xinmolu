@@ -1,6 +1,8 @@
 class_name CombatMath
 extends RefCounted
-## 攻擊／治療結算。僅我方累積心魔。
+## 攻擊／治療／狀態結算。調參見 docs/COMBAT_MATH.md。
+
+const ASSUMED_DEFENSE_FOR_MIN: int = 8
 
 
 static func roll_hit(rng: RandomNumberGenerator, defender: Combatant) -> bool:
@@ -12,7 +14,23 @@ static func roll_crit(rng: RandomNumberGenerator, attacker: Combatant) -> bool:
 
 
 static func base_damage(attacker: Combatant, defender: Combatant, mult: float = 1.0) -> int:
-	return maxi(1, int(round(float(attacker.attack_power - defender.defense) * mult)))
+	var def: int = defender.effective_defense() if defender != null else 0
+	return maxi(1, int(round(float(attacker.attack_power - def) * mult)))
+
+
+static func estimate_damage_range(caster: Combatant, skill: SkillData) -> Vector2i:
+	if caster == null or skill == null or skill.is_heal() or skill.is_buff():
+		return Vector2i.ZERO
+	var mult: float = skill.power_multiplier * caster.outgoing_damage_multiplier()
+	var dmin: int = maxi(1, int(round(float(caster.attack_power - ASSUMED_DEFENSE_FOR_MIN) * mult)))
+	var dmax: int = maxi(1, int(round(
+		float(caster.attack_power) * mult
+		* (1.0 + caster.heart_demon_damage_bonus())
+		* caster.crit_multiplier
+	)))
+	if dmax < dmin:
+		dmax = dmin
+	return Vector2i(dmin, dmax)
 
 
 static func _as_skill(skill: Variant) -> SkillData:
@@ -30,7 +48,53 @@ static func resolve_skill(
 	var sd: SkillData = _as_skill(skill)
 	if sd != null and sd.is_heal():
 		return resolve_heal(caster, target, sd)
+	if sd != null and sd.is_buff():
+		return resolve_buff(caster, target, sd)
 	return resolve_attack(rng, caster, target, skill)
+
+
+static func resolve_buff(caster: Combatant, target: Combatant, skill: SkillData) -> Dictionary:
+	var result: Dictionary = {
+		"attacker_id": caster.id,
+		"defender_id": target.id if target else caster.id,
+		"skill_id": String(skill.skill_id) if skill else "",
+		"skill_name": skill.skill_name if skill else "增益",
+		"healed": 0,
+		"damage_dealt": 0,
+		"dodged": false,
+		"crit": false,
+		"log": "",
+	}
+	var buff_target: Combatant = target if target != null else caster
+	if not caster.is_alive() or buff_target == null or not buff_target.is_alive():
+		result["log"] = "%s 無法施術（單位已陣亡）。" % caster.display_name
+		return result
+	var parts: PackedStringArray = PackedStringArray()
+	if skill.apply_taunt_turns > 0:
+		buff_target.add_or_refresh_status(
+			Combatant.STATUS_TAUNT, skill.apply_taunt_turns
+		)
+		parts.append("嘲諷%d回" % skill.apply_taunt_turns)
+	if skill.apply_fortify_turns > 0:
+		buff_target.add_or_refresh_status(
+			Combatant.STATUS_FORTIFY, skill.apply_fortify_turns, 1, skill.fortify_defense
+		)
+		parts.append("防+%d（%d回）" % [skill.fortify_defense, skill.apply_fortify_turns])
+	if skill.apply_focus_turns > 0:
+		buff_target.add_or_refresh_status(
+			Combatant.STATUS_FOCUS, skill.apply_focus_turns
+		)
+		parts.append("集氣%d回" % skill.apply_focus_turns)
+	if skill.self_heart_demon > 0 and caster.uses_heart_demon():
+		caster.add_heart_demon(skill.self_heart_demon)
+		parts.append("心魔+%d" % skill.self_heart_demon)
+	result["log"] = "%s 使出「%s」——%s（%s）" % [
+		caster.display_name,
+		skill.skill_name,
+		buff_target.display_name,
+		"、".join(parts) if not parts.is_empty() else "生效",
+	]
+	return result
 
 
 static func resolve_heal(caster: Combatant, target: Combatant, skill: SkillData) -> Dictionary:
@@ -51,15 +115,20 @@ static func resolve_heal(caster: Combatant, target: Combatant, skill: SkillData)
 		return result
 	var healed: int = target.heal(amount)
 	result["healed"] = healed
-	# 施術仍可能逼出心魔（我方）
+	var demon_txt: String = ""
+	if skill != null and skill.heal_heart_demon > 0 and target.uses_heart_demon():
+		var relieved: int = target.reduce_heart_demon(skill.heal_heart_demon)
+		demon_txt = "，心魔−%d" % relieved
+	# 施術仍可能逼出心魔（我方）；若技能已處理心魔則仍 +1 壓力可略——保持 +1
 	caster.add_heart_demon(1)
-	result["log"] = "%s 使出「%s」為 %s 續 %d 點氣血（HP %d/%d）" % [
+	result["log"] = "%s 使出「%s」為 %s 續 %d 點氣血（HP %d/%d）%s" % [
 		caster.display_name,
 		result["skill_name"],
 		target.display_name,
 		healed,
 		target.hp,
 		target.max_hp,
+		demon_txt,
 	]
 	return result
 
@@ -105,6 +174,8 @@ static func resolve_attack(
 
 	var raw: float = float(base_damage(attacker, defender, mult))
 	raw *= 1.0 + attacker.heart_demon_damage_bonus()
+	raw *= attacker.outgoing_damage_multiplier()
+	raw *= defender.incoming_damage_multiplier()
 
 	var is_crit: bool = roll_crit(rng, attacker)
 	result["crit"] = is_crit
@@ -117,15 +188,32 @@ static func resolve_attack(
 	result["damage_dealt"] = dealt
 	result["defender_hp_after"] = defender.hp
 
+	var status_bits: PackedStringArray = PackedStringArray()
+	if sd != null:
+		if sd.apply_vulnerable_turns > 0:
+			defender.add_or_refresh_status(
+				Combatant.STATUS_VULNERABLE, sd.apply_vulnerable_turns
+			)
+			status_bits.append("易傷")
+		if sd.apply_poison_stacks > 0:
+			defender.add_or_refresh_status(
+				Combatant.STATUS_POISON, 99, sd.apply_poison_stacks
+			)
+			status_bits.append("毒+%d" % sd.apply_poison_stacks)
+
+	var demon_gain: int = 0
 	if attacker.uses_heart_demon():
 		attacker.add_heart_demon(2)
-		result["heart_demon_gained"] = 2
+		demon_gain = 2
+		if sd != null and sd.self_heart_demon > 0:
+			attacker.add_heart_demon(sd.self_heart_demon)
+			demon_gain += sd.self_heart_demon
+		result["heart_demon_gained"] = demon_gain
 		var overload: int = attacker.heart_demon_overload_self_damage()
 		if overload > 0:
 			attacker.apply_damage(overload)
 			result["overload_self_damage"] = overload
 
-	# 敵方暴擊：傷口灌魔——受傷我方心魔上升
 	var crit_demon: int = 0
 	if is_crit and not attacker.is_ally() and defender.uses_heart_demon():
 		defender.add_heart_demon(Combatant.ENEMY_CRIT_HEART_DEMON)
@@ -142,7 +230,13 @@ static func resolve_attack(
 		crit_demon_tag = "；傷口灌魔 心魔+%d（現 %d/%d）" % [
 			crit_demon, defender.heart_demon, defender.max_heart_demon,
 		]
-	result["log"] = "%s 使出「%s」攻擊 %s %s造成 %d 傷害（剩餘 HP %d）%s%s" % [
+	var status_tag: String = ("；" + "、".join(status_bits)) if not status_bits.is_empty() else ""
+	var self_demon_tag: String = ""
+	if demon_gain > 2:
+		self_demon_tag = "；自身心魔+%d" % demon_gain
+	elif demon_gain > 0:
+		self_demon_tag = ""
+	result["log"] = "%s 使出「%s」攻擊 %s %s造成 %d 傷害（剩餘 HP %d）%s%s%s%s" % [
 		attacker.display_name,
 		skill_name,
 		defender.display_name,
@@ -151,5 +245,7 @@ static func resolve_attack(
 		defender.hp,
 		overload_tag,
 		crit_demon_tag,
+		status_tag,
+		self_demon_tag,
 	]
 	return result

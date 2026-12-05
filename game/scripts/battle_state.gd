@@ -196,7 +196,7 @@ func _enter_round_start() -> void:
 	phase_machine.change(BattlePhase.Phase.ROUND_START)
 	_front_col_had_enemy_this_round = has_living_enemy_on_front_column()
 	turn_order.build_queue(all_living())
-	append_log("--- 第 %d 回合 · 速度序：%s ---" % [round_index, turn_order.order_label()])
+	append_log("--- 第 %d 回合 · 速度序：%s ---" % [round_index, turn_order.order_label(false)])
 	_enter_turn_start()
 
 
@@ -209,6 +209,15 @@ func _enter_turn_start() -> void:
 	if actor == null:
 		_enter_round_end()
 		return
+	var poison_log: String = actor.tick_status_start_of_turn()
+	if poison_log != "":
+		append_log(poison_log)
+		if check_battle_end():
+			return
+		if not actor.is_alive():
+			append_log("%s 毒盡身亡。" % actor.display_name)
+			finish_actor_turn()
+			return
 	append_log("輪到：%s（速%d）" % [actor.display_name, actor.speed])
 	if actor.is_ally():
 		phase_machine.change(BattlePhase.Phase.PLAYER_TURN)
@@ -237,6 +246,8 @@ func finish_actor_turn() -> void:
 			append_log("%s 殘藥回流，回復 %d（HP %d/%d）。" % [
 				ending.display_name, healed, ending.hp, ending.max_hp,
 			])
+	if ending != null:
+		ending.tick_status_end_of_turn()
 	_mark_front_column_presence()
 	phase_machine.change(BattlePhase.Phase.TURN_END)
 	if check_battle_end():
@@ -260,10 +271,46 @@ func perform_attack(attacker: Combatant, defender: Combatant, skill: Variant = n
 
 
 func perform_skill(caster: Combatant, target: Combatant, skill: Variant = null) -> Dictionary:
-	var result: Dictionary = CombatMath.resolve_skill(rng, caster, target, skill)
-	append_log(str(result.get("log", "")))
+	var sd: SkillData = null
+	if skill is SkillData:
+		sd = skill
+	if sd != null and sd.target_type == SkillData.TargetType.ALLY_COLUMN and sd.is_heal():
+		var result: Dictionary = _perform_column_heal(caster, target, sd)
+		_mark_front_column_presence()
+		check_battle_end()
+		return result
+	if sd != null and sd.is_self_cast():
+		target = caster
+	var result2: Dictionary = CombatMath.resolve_skill(rng, caster, target, skill)
+	append_log(str(result2.get("log", "")))
 	_mark_front_column_presence()
 	check_battle_end()
+	return result2
+
+
+func _perform_column_heal(caster: Combatant, anchor: Combatant, skill: SkillData) -> Dictionary:
+	var result: Dictionary = {
+		"ok": true, "healed_total": 0, "log": "",
+	}
+	if caster == null or not caster.is_alive() or anchor == null or not anchor.is_alive():
+		result["ok"] = false
+		result["log"] = "同欄治療無效。"
+		append_log(str(result["log"]))
+		return result
+	var mates: Array[Combatant] = Targeting.column_allies(self, anchor)
+	var bits: PackedStringArray = PackedStringArray()
+	var total: int = 0
+	var amount: int = skill.heal_amount
+	for m in mates:
+		var h: int = m.heal(amount)
+		total += h
+		bits.append("%s+%d" % [m.display_name, h])
+	caster.add_heart_demon(1)
+	result["healed_total"] = total
+	result["log"] = "%s 使出「%s」覆同欄：%s。" % [
+		caster.display_name, skill.skill_name, "，".join(bits),
+	]
+	append_log(str(result["log"]))
 	return result
 
 
@@ -364,6 +411,42 @@ func force_sacrifice_chance(actor: Combatant, victim: Combatant) -> float:
 	if victim != null and victim.dao_path == Combatant.DAO_ALCHEMY:
 		p -= Combatant.SACRIFICE_FORCE_ALCHEMY_PENALTY
 	return clampf(p, Combatant.SACRIFICE_FORCE_CHANCE_MIN, Combatant.SACRIFICE_FORCE_CHANCE_MAX)
+
+
+## 獻祭選角懸停用：自願＝必定成功；強逼依機率落六檔之一。
+func sacrifice_success_preview(actor: Combatant, victim: Combatant) -> Dictionary:
+	if actor == null or victim == null:
+		return {"chance": 0.0, "tier": "極低", "is_self": false, "label": ""}
+	if victim == actor:
+		return {
+			"chance": 1.0,
+			"tier": "必定成功",
+			"is_self": true,
+			"label": "成功率 100% · 必定成功（自願）",
+		}
+	var chance: float = force_sacrifice_chance(actor, victim)
+	var tier: String = force_sacrifice_tier(chance)
+	return {
+		"chance": chance,
+		"tier": tier,
+		"is_self": false,
+		"label": "成功率約 %.0f%% · %s" % [chance * 100.0, tier],
+	}
+
+
+static func force_sacrifice_tier(chance: float) -> String:
+	## 六檔：極低／低／中／高／極高／必定成功（必定僅自願）
+	if chance >= 0.999:
+		return "必定成功"
+	if chance >= 0.72:
+		return "極高"
+	if chance >= 0.58:
+		return "高"
+	if chance >= 0.42:
+		return "中"
+	if chance >= 0.28:
+		return "低"
+	return "極低"
 
 
 func roll_force_sacrifice(actor: Combatant, victim: Combatant) -> Dictionary:
@@ -689,53 +772,92 @@ func enemy_ai_act() -> Dictionary:
 		return {}
 	var choice: Dictionary = _pick_enemy_action(attacker)
 	if choice.is_empty():
+		# 射程內無人：對最近我方硬打（以命換距／撲擊）
+		choice = _pick_enemy_fallback_melee(attacker)
+	if choice.is_empty():
 		append_log("%s 找不到可攻擊目標，空過。" % attacker.display_name)
 		return {}
 	return perform_skill(attacker, choice["target"], choice["skill"])
 
 
 func _pick_enemy_action(attacker: Combatant) -> Dictionary:
-	var best: Dictionary = {}
-	var best_score: float = -99999.0
+	## 暗黑地牢式：評分只作權重，再加權隨機，避免永遠點同一人。
+	var options: Array[Dictionary] = []
 	for skill in attacker.skills:
 		if skill == null or skill.is_heal():
 			continue
 		var targets: Array[Combatant] = Targeting.valid_targets(self, attacker, skill)
 		for t in targets:
 			var score: float = _score_enemy_target(attacker, t, skill)
-			# 微擾避免永遠同一目標
-			score += rng.randf() * 0.5
-			if score > best_score:
-				best_score = score
-				best = {"target": t, "skill": skill}
-	return best
+			var weight: float = maxf(2.0, score + 12.0 + rng.randf() * 18.0)
+			options.append({"target": t, "skill": skill, "weight": weight})
+	return _weighted_pick_action(options)
+
+
+## 無合法射程目標時：對我方加權隨機撲擊（偏近欄）。
+func _pick_enemy_fallback_melee(attacker: Combatant) -> Dictionary:
+	var skill: SkillData = attacker.first_attack_skill()
+	if skill == null:
+		return {}
+	var options: Array[Dictionary] = []
+	for t in living(Combatant.CombatSide.ALLY):
+		var span: int = Targeting.column_span(attacker, t)
+		var weight: float = 24.0 / float(maxi(1, span)) + rng.randf() * 10.0
+		options.append({"target": t, "skill": skill, "weight": weight})
+	var pick: Dictionary = _weighted_pick_action(options)
+	if pick.is_empty():
+		return {}
+	append_log("%s 撲出射程，強襲 %s！" % [
+		attacker.display_name, (pick["target"] as Combatant).display_name,
+	])
+	return pick
+
+
+func _weighted_pick_action(options: Array[Dictionary]) -> Dictionary:
+	if options.is_empty():
+		return {}
+	var total: float = 0.0
+	for opt in options:
+		total += float(opt.get("weight", 1.0))
+	if total <= 0.0:
+		return options[rng.randi() % options.size()]
+	var roll: float = rng.randf() * total
+	var acc: float = 0.0
+	for opt in options:
+		acc += float(opt.get("weight", 1.0))
+		if roll <= acc:
+			return {"target": opt["target"], "skill": opt["skill"]}
+	var last: Dictionary = options[options.size() - 1]
+	return {"target": last["target"], "skill": last["skill"]}
 
 
 func _score_enemy_target(attacker: Combatant, target: Combatant, skill: SkillData) -> float:
-	var score: float = 0.0
-	# 殘血優先
+	var score: float = 8.0
+	# 殘血略優先，但權重壓低以免鎖定一人
 	var hp_ratio: float = float(target.hp) / float(maxi(1, target.max_hp))
-	score += (1.0 - hp_ratio) * 40.0
-	# 低防／藥修威脅
-	score += float(10 - target.defense)
+	score += (1.0 - hp_ratio) * 18.0
+	score += float(6 - mini(6, target.effective_defense()))
+	# 職業偏好輕微（不再狂點藥修）
 	if target.dao_path == Combatant.DAO_ALCHEMY:
-		score += 12.0
-	if target.dao_path == Combatant.DAO_SWORD:
-		score += 6.0
-	# 同排略加
+		score += 3.0
+	elif target.dao_path == Combatant.DAO_SWORD:
+		score += 2.0
+	elif target.dao_path == Combatant.DAO_BODY:
+		score += 1.0
 	if target.grid_y == attacker.grid_y:
-		score += 5.0
-	# 高倍率技能打高血
+		score += 3.0
 	if skill.power_multiplier >= 1.1 and hp_ratio > 0.55:
-		score += 8.0
-	# 頭目：點名心魔最重
+		score += 4.0
+	# 嘲諷：大幅提高被選權重（暗黑地牢式吸刀）
+	if target.has_status(Combatant.STATUS_TAUNT):
+		score *= Combatant.TAUNT_AI_WEIGHT_MULT
 	if attacker.ai_profile == "boss_heart_mark":
 		if String(skill.skill_id) == "heart_mark":
-			score += float(target.heart_demon) * 6.0
-			if target.grid_x == 0:
-				score += 4.0  # 後排
+			score += float(target.heart_demon) * 4.0
+			if target.grid_x <= ally_max_x and target.grid_x == 0:
+				score += 2.0
 		else:
-			score += 2.0
+			score += 1.0
 	return score
 
 
@@ -767,16 +889,7 @@ static func make_party_allies() -> Array[Combatant]:
 			"max_hp": 85, "attack_power": 18, "defense": 3,
 			"dodge_chance": 0.22, "crit_chance": 0.28, "crit_multiplier": 2.1,
 			"heart_demon": 4, "speed": 16,
-			"skills": [
-				SkillData.make_attack(
-					"smoke_pierce", "殘影刺",
-					"劍修中距。可打前／後排（欄距1–2）。", 1.0, 1, 2
-				),
-				SkillData.make_attack(
-					"ask_blade", "問心斬",
-					"中距斬擊。欄距1–2。", 1.12, 1, 2
-				),
-			],
+			"skills": _sword_skills(),
 		}
 	))
 	allies.append(Combatant.new(
@@ -786,16 +899,7 @@ static func make_party_allies() -> Array[Combatant]:
 			"max_hp": 120, "attack_power": 20, "defense": 8,
 			"dodge_chance": 0.08, "crit_chance": 0.1, "crit_multiplier": 1.6,
 			"heart_demon": 0, "speed": 10,
-			"skills": [
-				SkillData.make_attack(
-					"pulse_fist", "鎮脈拳",
-					"體修近戰。僅能打敵前排（欄距1）。", 1.0, 1, 1
-				),
-				SkillData.make_attack(
-					"bone_crash", "沉骨撞",
-					"近戰重擊。僅敵前排。", 1.15, 1, 1
-				),
-			],
+			"skills": _body_skills(),
 		}
 	))
 	allies.append(Combatant.new(
@@ -805,19 +909,71 @@ static func make_party_allies() -> Array[Combatant]:
 			"max_hp": 90, "attack_power": 14, "defense": 4,
 			"dodge_chance": 0.12, "crit_chance": 0.12, "crit_multiplier": 1.5,
 			"heart_demon": 2, "speed": 12,
-			"skills": [
-				SkillData.make_attack(
-					"toxin_needle", "試毒針",
-					"藥修暗器。可及後排（欄距1–3）。", 0.9, 1, 3
-				),
-				SkillData.make_heal(
-					"life_dregs", "續命散",
-					"治療我方單體（含自己）。不受射程限制。", 26
-				),
-			],
+			"skills": _alchemy_skills(),
 		}
 	))
 	return allies
+
+
+static func _sword_skills() -> Array:
+	var basic := SkillData.make_attack(
+		"smoke_pierce", "殘影刺",
+		"穩妥中距一擊。", 1.0, 1, 2
+	)
+	var heavy := SkillData.make_attack(
+		"ask_blade", "問心斬",
+		"強力一擊，逼出自身心魔。", 1.35, 1, 2
+	)
+	heavy.self_heart_demon = 4
+	var focus := SkillData.new()
+	focus.skill_id = &"sword_focus"
+	focus.skill_name = "凝鋒"
+	focus.description = "集氣：數回合內輸出提升。"
+	focus.target_type = SkillData.TargetType.SELF
+	focus.effect_kind = SkillData.EffectKind.BUFF
+	focus.apply_focus_turns = 3
+	focus.range_min = 0
+	focus.range_max = 0
+	return [basic, heavy, focus]
+
+
+static func _body_skills() -> Array:
+	var mark := SkillData.make_attack(
+		"pulse_fist", "鎮脈拳",
+		"近戰一擊並施加易傷。", 1.0, 1, 1
+	)
+	mark.apply_vulnerable_turns = 2
+	var taunt := SkillData.new()
+	taunt.skill_id = &"bone_guard"
+	taunt.skill_name = "沉骨守"
+	taunt.description = "嘲諷敵人並短暫提高自身防禦。"
+	taunt.target_type = SkillData.TargetType.SELF
+	taunt.effect_kind = SkillData.EffectKind.BUFF
+	taunt.apply_taunt_turns = 2
+	taunt.apply_fortify_turns = 2
+	taunt.fortify_defense = 4
+	taunt.range_min = 0
+	taunt.range_max = 0
+	return [mark, taunt]
+
+
+static func _alchemy_skills() -> Array:
+	var heal := SkillData.make_heal(
+		"life_dregs", "續命散",
+		"單體治療，並壓下少許心魔。", 26
+	)
+	heal.heal_heart_demon = 3
+	var col := SkillData.make_heal(
+		"mist_salve", "霧療散",
+		"治療同欄全體（量較小）。", 12
+	)
+	col.target_type = SkillData.TargetType.ALLY_COLUMN
+	var poison := SkillData.make_attack(
+		"toxin_needle", "試毒針",
+		"遠距帶毒，可疊層。", 0.85, 1, 3
+	)
+	poison.apply_poison_stacks = 2
+	return [heal, col, poison]
 
 
 static func make_battle_from_encounter(

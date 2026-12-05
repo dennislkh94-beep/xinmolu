@@ -3,6 +3,8 @@ extends Panel
 
 signal unit_clicked(combatant: Combatant)
 signal cell_clicked(pos: Vector2i, combatant: Combatant)
+signal unit_hovered(combatant: Combatant)
+signal unit_unhovered(combatant: Combatant)
 
 const HP_BAR_H: int = 14
 const DEMON_BAR_H: int = 8
@@ -30,6 +32,8 @@ var frontier_edge: bool = false
 
 func _ready() -> void:
 	gui_input.connect(_on_gui_input)
+	mouse_entered.connect(_on_mouse_entered)
+	mouse_exited.connect(_on_mouse_exited)
 	if hp_bar_host:
 		hp_bar_host.resized.connect(_on_hp_bar_resized)
 	refresh()
@@ -56,6 +60,8 @@ func set_selected(v: bool) -> void:
 
 func set_targetable(v: bool) -> void:
 	targetable = v
+	if combatant != null and combatant.is_alive():
+		_apply_unit_style()
 	_update_modulate()
 
 
@@ -104,28 +110,20 @@ func refresh() -> void:
 	_set_body_visible(true)
 
 	if icon_label:
-		icon_label.text = _icon_glyph()
-		icon_label.tooltip_text = "%s · %s" % [combatant.display_name, combatant.dao_path]
+		icon_label.text = combatant.display_name
+		icon_label.tooltip_text = "%s · %s" % [
+			combatant.display_name,
+			combatant.dao_path if combatant.dao_path != "" else ("敵" if not combatant.is_ally() else ""),
+		]
+		# 全名：略縮字級以免擠爆格
+		var name_len: int = combatant.display_name.length()
+		icon_label.add_theme_font_size_override("font_size", 14 if name_len <= 4 else 11)
 
 	_refresh_hp_bar()
 	_refresh_demon_bar()
 	_rebuild_status_icons()
 	_apply_unit_style()
 	_update_modulate()
-
-
-func _icon_glyph() -> String:
-	if combatant == null:
-		return "·"
-	if combatant.dao_path == Combatant.DAO_BODY:
-		return "體"
-	if combatant.dao_path == Combatant.DAO_SWORD:
-		return "劍"
-	if combatant.dao_path == Combatant.DAO_ALCHEMY:
-		return "藥"
-	if combatant.is_ally():
-		return combatant.display_name.substr(0, 1)
-	return combatant.display_name.substr(0, 1)
 
 
 func _apply_empty_style() -> void:
@@ -145,11 +143,18 @@ func _apply_unit_style() -> void:
 		style.bg_color = Color(0.16, 0.26, 0.3, 0.96)
 	else:
 		style.bg_color = Color(0.32, 0.12, 0.12, 0.96)
-	style.set_border_width_all(2)
-	style.border_color = Color(0.55, 0.45, 0.35)
+	if targetable:
+		# 中央淺色可選：略提亮底＋淡金邊
+		style.bg_color = style.bg_color.lightened(0.18)
+		style.set_border_width_all(2)
+		style.border_color = Color(0.82, 0.74, 0.48, 0.95)
+	else:
+		style.set_border_width_all(2)
+		style.border_color = Color(0.55, 0.45, 0.35)
 	if frontier_edge:
 		style.border_width_right = 3
-		style.border_color = Color(0.7, 0.35, 0.28)
+		if not targetable:
+			style.border_color = Color(0.7, 0.35, 0.28)
 	style.set_corner_radius_all(3)
 	add_theme_stylebox_override("panel", style)
 
@@ -169,26 +174,53 @@ func _rebuild_status_icons() -> void:
 			and float(combatant.heart_demon) / float(combatant.max_heart_demon) >= 0.7:
 		_add_status_chip("壓", Color(0.55, 0.35, 0.65), "心魔偏高")
 	if combatant.hp * 2 <= combatant.max_hp:
-		_add_status_chip("傷", Color(0.7, 0.3, 0.25), "殘血")
+		_add_status_chip("危", Color(0.7, 0.3, 0.25), "殘血")
+	for entry in combatant.status_labels():
+		var code: String = str(entry.get("code", "?"))
+		var tip: String = str(entry.get("tip", ""))
+		var col: Color = _status_chip_color(code)
+		_add_status_chip(code, col, tip)
+
+
+func _status_chip_color(code: String) -> Color:
+	match code:
+		"傷":
+			return Color(0.78, 0.42, 0.28)
+		"嘲":
+			return Color(0.72, 0.55, 0.28)
+		"防":
+			return Color(0.35, 0.55, 0.7)
+		"氣":
+			return Color(0.55, 0.68, 0.4)
+		"毒":
+			return Color(0.4, 0.62, 0.35)
+		_:
+			return Color(0.45, 0.4, 0.38)
 
 
 func _add_status_chip(txt: String, col: Color, tip: String) -> void:
-	var chip := Label.new()
-	chip.text = txt
-	chip.tooltip_text = tip
-	chip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	chip.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	chip.custom_minimum_size = Vector2(16, 14)
-	chip.add_theme_font_size_override("font_size", 10)
-	chip.add_theme_color_override("font_color", Color(0.95, 0.92, 0.85))
+	# PanelContainer 可接收滑鼠並顯示 tooltip
+	var wrap := PanelContainer.new()
+	wrap.tooltip_text = tip
+	wrap.mouse_filter = Control.MOUSE_FILTER_PASS
+	wrap.custom_minimum_size = Vector2(18, 16)
 	var bg := StyleBoxFlat.new()
 	bg.bg_color = col
 	bg.set_corner_radius_all(2)
-	bg.content_margin_left = 2
-	bg.content_margin_right = 2
-	chip.add_theme_stylebox_override("normal", bg)
+	bg.content_margin_left = 3
+	bg.content_margin_right = 3
+	bg.content_margin_top = 1
+	bg.content_margin_bottom = 1
+	wrap.add_theme_stylebox_override("panel", bg)
+	var chip := Label.new()
+	chip.text = txt
+	chip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	chip.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	chip.add_theme_font_size_override("font_size", 10)
+	chip.add_theme_color_override("font_color", Color(0.95, 0.92, 0.85))
 	chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	status_row.add_child(chip)
+	wrap.add_child(chip)
+	status_row.add_child(wrap)
 
 
 func _refresh_hp_bar() -> void:
@@ -266,11 +298,21 @@ func _update_modulate() -> void:
 	if selected or is_current_actor:
 		modulate = Color(1.25, 1.15, 0.85)
 	elif targetable:
-		modulate = Color(1.3, 0.9, 0.9)
+		# 淺色可選目標：柔和亮黃，不搶行動者高光
+		modulate = Color(1.18, 1.16, 1.05)
 	elif move_dest:
 		modulate = Color(0.85, 1.25, 0.95)
 	else:
 		modulate = Color.WHITE
+
+
+func _on_mouse_entered() -> void:
+	if combatant != null and combatant.is_alive():
+		unit_hovered.emit(combatant)
+
+
+func _on_mouse_exited() -> void:
+	unit_unhovered.emit(combatant)
 
 
 func _on_gui_input(event: InputEvent) -> void:

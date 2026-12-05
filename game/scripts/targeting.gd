@@ -22,7 +22,7 @@ static func row_ok(skill: SkillData, caster: Combatant, target: Combatant) -> bo
 static func range_ok(skill: SkillData, caster: Combatant, target: Combatant) -> bool:
 	if skill == null:
 		return false
-	if skill.is_heal() or skill.is_ally_target():
+	if skill.is_heal() or skill.is_ally_target() or skill.is_buff():
 		return true
 	var span: int = column_span(caster, target)
 	return span >= skill.range_min and span <= skill.range_max
@@ -33,15 +33,21 @@ static func can_target(skill: SkillData, caster: Combatant, target: Combatant) -
 		return false
 	if not caster.is_alive() or not target.is_alive():
 		return false
-	if skill.is_enemy_target() and target.is_ally():
+	if skill.is_self_cast():
+		return target == caster
+	if skill.is_enemy_target() and target.side == caster.side:
 		return false
-	if skill.is_ally_target() and not target.is_ally():
+	if skill.is_ally_target() and target.side != caster.side:
 		return false
 	if not range_ok(skill, caster, target):
 		return false
 	if not row_ok(skill, caster, target):
 		return false
 	return true
+
+
+static func opposing_side(caster: Combatant) -> Combatant.CombatSide:
+	return Combatant.CombatSide.ENEMY if caster.is_ally() else Combatant.CombatSide.ALLY
 
 
 static func valid_targets(
@@ -52,24 +58,40 @@ static func valid_targets(
 	var out: Array[Combatant] = []
 	if caster == null or skill == null:
 		return out
+	if skill.is_self_cast():
+		if caster.is_alive():
+			out.append(caster)
+		return out
 	var pool: Array[Combatant]
 	if skill.is_ally_target():
-		pool = state.living(Combatant.CombatSide.ALLY)
+		pool = state.living(caster.side)
 	else:
-		pool = state.living(Combatant.CombatSide.ENEMY)
+		pool = state.living(opposing_side(caster))
 	for t in pool:
 		if can_target(skill, caster, t):
 			out.append(t)
 	return out
 
 
+static func column_allies(state: BattleState, ally: Combatant) -> Array[Combatant]:
+	var out: Array[Combatant] = []
+	if ally == null:
+		return out
+	for c in state.living(ally.side):
+		if c.grid_x == ally.grid_x:
+			out.append(c)
+	return out
+
+
 static func deny_reason(skill: SkillData, caster: Combatant, target: Combatant) -> String:
-	if skill == null or target == null:
+	if skill == null or target == null or caster == null:
 		return "無效目標"
-	if skill.is_enemy_target() and target.is_ally():
-		return "需選敵方"
-	if skill.is_ally_target() and not target.is_ally():
-		return "需選我方"
+	if skill.is_self_cast() and target != caster:
+		return "僅能對自身"
+	if skill.is_enemy_target() and target.side == caster.side:
+		return "需選對方單位"
+	if skill.is_ally_target() and target.side != caster.side:
+		return "需選己方"
 	if not range_ok(skill, caster, target):
 		return "射程不足（欄距%d，需%d–%d）" % [
 			column_span(caster, target), skill.range_min, skill.range_max,

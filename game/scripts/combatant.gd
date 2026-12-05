@@ -37,6 +37,17 @@ const ENEMY_CRIT_HEART_DEMON: int = 3
 ## 前線前推時全員心魔減量。
 const FRONTIER_PUSH_HEART_RELIEF: int = 3
 
+## —— 狀態調參（見 docs/COMBAT_MATH.md）——
+const STATUS_VULNERABLE := "vulnerable"
+const STATUS_TAUNT := "taunt"
+const STATUS_FORTIFY := "fortify"
+const STATUS_FOCUS := "focus"
+const STATUS_POISON := "poison"
+const VULNERABLE_DAMAGE_BONUS: float = 0.25
+const FOCUS_DAMAGE_BONUS: float = 0.35
+const POISON_DAMAGE_PER_STACK: int = 4
+const TAUNT_AI_WEIGHT_MULT: float = 5.0
+
 var id: String = ""
 var display_name: String = ""
 var side: CombatSide = CombatSide.ALLY
@@ -59,6 +70,8 @@ var crit_chance: float = 0.15
 var crit_multiplier: float = 1.5
 var speed: int = 10
 var skills: Array[SkillData] = []
+## 狀態：{id, turns, stacks, value}
+var statuses: Array[Dictionary] = []
 
 
 func _init(
@@ -172,7 +185,7 @@ func apply_collapse_relief() -> int:
 
 func first_attack_skill() -> SkillData:
 	for s in skills:
-		if s != null and not s.is_heal():
+		if s != null and not s.is_heal() and not s.is_buff():
 			return s
 	return first_skill()
 
@@ -201,6 +214,134 @@ func first_skill() -> SkillData:
 	if skills.is_empty():
 		return null
 	return skills[0]
+
+
+func has_status(status_id: String) -> bool:
+	return get_status(status_id) != null
+
+
+func get_status(status_id: String) -> Variant:
+	for s in statuses:
+		if str(s.get("id", "")) == status_id:
+			return s
+	return null
+
+
+func get_status_stacks(status_id: String) -> int:
+	var s: Variant = get_status(status_id)
+	if s == null:
+		return 0
+	return int(s.get("stacks", 1))
+
+
+func add_or_refresh_status(status_id: String, turns: int, stacks: int = 1, value: int = 0) -> void:
+	var existing: Variant = get_status(status_id)
+	if existing != null:
+		var st: Dictionary = existing
+		st["turns"] = maxi(int(st.get("turns", 0)), turns)
+		if status_id == STATUS_POISON:
+			st["stacks"] = int(st.get("stacks", 0)) + stacks
+		else:
+			st["stacks"] = maxi(int(st.get("stacks", 1)), stacks)
+		if value != 0:
+			st["value"] = value
+		return
+	statuses.append({
+		"id": status_id,
+		"turns": turns,
+		"stacks": stacks,
+		"value": value,
+	})
+
+
+func incoming_damage_multiplier() -> float:
+	if has_status(STATUS_VULNERABLE):
+		return 1.0 + VULNERABLE_DAMAGE_BONUS
+	return 1.0
+
+
+func outgoing_damage_multiplier() -> float:
+	if has_status(STATUS_FOCUS):
+		return 1.0 + FOCUS_DAMAGE_BONUS
+	return 1.0
+
+
+func effective_defense() -> int:
+	var d: int = defense
+	var fort: Variant = get_status(STATUS_FORTIFY)
+	if fort != null:
+		d += int(fort.get("value", 0))
+	return d
+
+
+## 回合開始：毒傷；回傳日誌片段。
+func tick_status_start_of_turn() -> String:
+	var poison: Variant = get_status(STATUS_POISON)
+	if poison == null or not is_alive():
+		return ""
+	var stacks: int = int(poison.get("stacks", 0))
+	if stacks <= 0:
+		_remove_status(STATUS_POISON)
+		return ""
+	var dmg: int = POISON_DAMAGE_PER_STACK * stacks
+	var dealt: int = apply_damage(dmg)
+	poison["stacks"] = stacks - 1
+	if int(poison["stacks"]) <= 0:
+		_remove_status(STATUS_POISON)
+	return "%s 毒發 %d 層，受傷 %d（HP %d/%d）。" % [
+		display_name, stacks, dealt, hp, max_hp,
+	]
+
+
+## 自己行動結束：持續回合 −1（毒層數已在回合初處理）。
+func tick_status_end_of_turn() -> void:
+	var remain: Array[Dictionary] = []
+	for s in statuses:
+		var sid: String = str(s.get("id", ""))
+		if sid == STATUS_POISON:
+			if int(s.get("stacks", 0)) > 0:
+				remain.append(s)
+			continue
+		var turns: int = int(s.get("turns", 0)) - 1
+		if turns > 0:
+			s["turns"] = turns
+			remain.append(s)
+	statuses = remain
+
+
+func _remove_status(status_id: String) -> void:
+	var remain: Array[Dictionary] = []
+	for s in statuses:
+		if str(s.get("id", "")) != status_id:
+			remain.append(s)
+	statuses = remain
+
+
+func status_labels() -> Array[Dictionary]:
+	## [{code, tip}, ...] 供 UI 角標
+	var out: Array[Dictionary] = []
+	for s in statuses:
+		var sid: String = str(s.get("id", ""))
+		match sid:
+			STATUS_VULNERABLE:
+				out.append({"code": "傷", "tip": "易傷：受到傷害+%d%%（剩%d回）" % [
+					int(VULNERABLE_DAMAGE_BONUS * 100.0), int(s.get("turns", 0)),
+				]})
+			STATUS_TAUNT:
+				out.append({"code": "嘲", "tip": "嘲諷：敵更易攻擊自己（剩%d回）" % int(s.get("turns", 0))})
+			STATUS_FORTIFY:
+				out.append({"code": "防", "tip": "固防：防禦+%d（剩%d回）" % [
+					int(s.get("value", 0)), int(s.get("turns", 0)),
+				]})
+			STATUS_FOCUS:
+				out.append({"code": "氣", "tip": "集氣：造成傷害+%d%%（剩%d回）" % [
+					int(FOCUS_DAMAGE_BONUS * 100.0), int(s.get("turns", 0)),
+				]})
+			STATUS_POISON:
+				out.append({"code": "毒", "tip": "中毒：%d 層，回合初每層 %d 傷" % [
+					int(s.get("stacks", 0)), POISON_DAMAGE_PER_STACK,
+				]})
+	return out
 
 
 func to_debug_dict() -> Dictionary:

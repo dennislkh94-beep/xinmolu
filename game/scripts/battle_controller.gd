@@ -15,8 +15,15 @@ var confirmed_skill: SkillData = null
 var sacrifice_victim: Combatant = null
 var sacrifice_is_self: bool = true
 var sacrifice_rite: String = ""
+## 右下檢視的敵方（點選後顯示）
+var inspected_enemy: Combatant = null
+## 獻祭選角時滑鼠懸停的單位
+var hovered_sacrifice_unit: Combatant = null
 var cell_views: Dictionary = {}
 var _flow_token: int = 0
+
+const LOG_COLOR_ALLY := "#8eb8a0"
+const LOG_COLOR_ENEMY := "#d09090"
 
 var campaign: Array[EncounterData] = []
 var stage_index: int = 0
@@ -27,7 +34,10 @@ var party_carry: Dictionary = {}
 
 @onready var battle_grid: GridContainer = $Margin/VBox/Battlefield
 @onready var log_label: RichTextLabel = $Margin/VBox/Bottom/LogPanel/Log
-@onready var roster_label: RichTextLabel = $Margin/VBox/Bottom/RosterPanel/Roster
+@onready var actor_info: RichTextLabel = $Margin/VBox/Bottom/ActorPanel/ActorInfo
+@onready var inspect_title: Label = $Margin/VBox/Bottom/InspectPanel/InspectMargin/InspectVBox/InspectTitle
+@onready var inspect_stats: RichTextLabel = $Margin/VBox/Bottom/InspectPanel/InspectMargin/InspectVBox/InspectStats
+@onready var inspect_skills: VBoxContainer = $Margin/VBox/Bottom/InspectPanel/InspectMargin/InspectVBox/InspectSkills
 @onready var status_label: Label = $Margin/VBox/Header/StatusLabel
 @onready var hint_label: Label = $Margin/VBox/Header/HintLabel
 @onready var turn_order_label: Label = $Margin/VBox/Header/TurnOrderLabel
@@ -36,25 +46,28 @@ var party_carry: Dictionary = {}
 @onready var move_button: Button = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions/MoveButton
 @onready var skip_button: Button = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions/SkipButton
 @onready var sacrifice_button: Button = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions/SacrificeButton
-@onready var blood_pill_button: Button = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions/BloodPillButton
 @onready var skill_panel: PanelContainer = $Margin/VBox/SkillPanel
 @onready var skill_unit_label: Label = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft/SkillUnitLabel
 @onready var skill_buttons: HBoxContainer = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft/SkillButtons
 @onready var skill_desc: Label = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillDesc
+@onready var item_grid: GridContainer = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/ItemBag/ItemGrid
 @onready var use_skill_button: Button = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft/SkillActions/UseSkillButton
 @onready var cancel_skill_button: Button = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft/SkillActions/CancelSkillButton
+
+const ITEM_BAG_SLOTS: int = 10
+const ITEM_ID_BLOOD_PILL := &"blood_pill"
 
 
 func _ready() -> void:
 	move_button.pressed.connect(_on_move_pressed)
 	skip_button.pressed.connect(_on_skip_pressed)
 	sacrifice_button.pressed.connect(_on_sacrifice_pressed)
-	blood_pill_button.pressed.connect(_on_blood_pill_pressed)
 	reset_button.pressed.connect(_on_reset_pressed)
 	use_skill_button.pressed.connect(_on_use_skill_pressed)
 	cancel_skill_button.pressed.connect(_on_cancel_skill_pressed)
 	use_skill_button.visible = false
 	_style_skill_panel()
+	_build_item_bag_slots()
 	_build_grid_cells()
 	_start_campaign()
 
@@ -69,7 +82,46 @@ func _style_skill_panel() -> void:
 	_style_action_button(move_button, Color(0.22, 0.32, 0.28, 1))
 	_style_action_button(skip_button, Color(0.28, 0.22, 0.32, 1))
 	_style_action_button(sacrifice_button, Color(0.38, 0.16, 0.14, 1))
-	_style_action_button(blood_pill_button, Color(0.24, 0.3, 0.2, 1))
+
+
+func _build_item_bag_slots() -> void:
+	while item_grid.get_child_count() > 0:
+		var old: Node = item_grid.get_child(0)
+		item_grid.remove_child(old)
+		old.free()
+	for i in range(ITEM_BAG_SLOTS):
+		var slot := Button.new()
+		slot.custom_minimum_size = Vector2(40, 32)
+		slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		slot.focus_mode = Control.FOCUS_NONE
+		slot.clip_text = true
+		slot.add_theme_font_size_override("font_size", 10)
+		_style_item_slot(slot, false)
+		item_grid.add_child(slot)
+
+
+func _style_item_slot(btn: Button, filled: bool) -> void:
+	var normal := StyleBoxFlat.new()
+	if filled:
+		normal.bg_color = Color(0.22, 0.28, 0.18, 1)
+		normal.border_color = Color(0.55, 0.62, 0.4)
+	else:
+		normal.bg_color = Color(0.14, 0.12, 0.11, 1)
+		normal.border_color = Color(0.32, 0.28, 0.24)
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(3)
+	normal.content_margin_left = 2
+	normal.content_margin_right = 2
+	normal.content_margin_top = 2
+	normal.content_margin_bottom = 2
+	btn.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate()
+	hover.bg_color = normal.bg_color.lightened(0.1)
+	btn.add_theme_stylebox_override("hover", hover)
+	var disabled_sb := normal.duplicate()
+	disabled_sb.bg_color = Color(0.12, 0.11, 0.1, 1)
+	disabled_sb.border_color = Color(0.25, 0.22, 0.2)
+	btn.add_theme_stylebox_override("disabled", disabled_sb)
 
 
 func _style_action_button(btn: Button, bg: Color) -> void:
@@ -116,6 +168,8 @@ func _build_grid_cells() -> void:
 			cell_views[Vector2i(x, y)] = cell
 			cell.unit_clicked.connect(_on_unit_clicked)
 			cell.cell_clicked.connect(_on_cell_clicked)
+			cell.unit_hovered.connect(_on_unit_hovered)
+			cell.unit_unhovered.connect(_on_unit_unhovered)
 
 
 func _make_unit_cell(unit_script: Script) -> Panel:
@@ -142,10 +196,12 @@ func _make_unit_cell(unit_script: Script) -> Panel:
 	icon_l.name = "IconLabel"
 	icon_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	icon_l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	icon_l.custom_minimum_size = Vector2(0, 28)
+	icon_l.custom_minimum_size = Vector2(0, 26)
 	icon_l.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	icon_l.add_theme_font_size_override("font_size", 22)
+	icon_l.add_theme_font_size_override("font_size", 14)
 	icon_l.add_theme_color_override("font_color", Color(0.9, 0.85, 0.7))
+	icon_l.autowrap_mode = TextServer.AUTOWRAP_OFF
+	icon_l.clip_text = true
 	icon_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vbox.add_child(icon_l)
 
@@ -306,6 +362,7 @@ func _load_current_stage(p_seed: int = 0) -> void:
 	_apply_party_carry()
 	_apply_expedition_to_state()
 	_clear_skill_selection()
+	inspected_enemy = null
 	ui_mode = UiMode.IDLE
 	_emit_stage_start()
 	if PlaytestTelemetry.enabled and stage_index == 0:
@@ -455,7 +512,8 @@ func _clear_skill_selection() -> void:
 func _refresh_all() -> void:
 	_refresh_grid()
 	_refresh_log()
-	_refresh_roster()
+	_refresh_actor_panel()
+	_refresh_inspect_panel()
 	_refresh_hud()
 	_refresh_skill_panel()
 
@@ -503,51 +561,108 @@ func _refresh_log() -> void:
 		return
 	var start: int = maxi(0, state.log_lines.size() - 16)
 	for i in range(start, state.log_lines.size()):
-		log_label.append_text(state.log_lines[i] + "\n")
+		log_label.append_text(_colorize_log_line(state.log_lines[i]) + "\n")
 
 
-func _refresh_roster() -> void:
-	roster_label.clear()
+func _colorize_log_line(line: String) -> String:
+	## 對白中的敵我角色名上色（先長名後短名，避免部分替換）
+	var escaped: String = line.replace("[", "[lb]")
 	if state == null:
+		return escaped
+	var names: Array[Dictionary] = []
+	for c in state.combatants:
+		if c == null or c.display_name == "":
+			continue
+		names.append({
+			"name": c.display_name,
+			"color": LOG_COLOR_ALLY if c.is_ally() else LOG_COLOR_ENEMY,
+		})
+	names.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return str(a["name"]).length() > str(b["name"]).length()
+	)
+	var out: String = escaped
+	for entry in names:
+		var nm: String = str(entry["name"])
+		var col: String = str(entry["color"])
+		out = out.replace(nm, "[color=%s]%s[/color]" % [col, nm])
+	return out
+
+
+func _refresh_actor_panel() -> void:
+	actor_info.clear()
+	if state == null:
+		actor_info.append_text("[color=#888]無行動者[/color]")
 		return
-	roster_label.append_text("[color=#c9b896]名冊／數值[/color]\n")
 	var actor: Combatant = state.current_actor() if not state.is_ended() else null
-	var focus: Combatant = selected_attacker if selected_attacker != null else actor
-	for c in state.combatants:
-		if not c.is_ally():
-			continue
-		if not c.is_alive() and c.id != state.sacrificed_victim_id:
-			roster_label.append_text("[color=#666]%s · 戰死[/color]\n" % c.display_name)
-			continue
-		if c.id == state.sacrificed_victim_id:
-			roster_label.append_text("[color=#884444]%s · 已獻祭[/color]\n" % c.display_name)
-			continue
-		if not c.is_alive():
-			continue
-		var mark: String = "▶ " if c == focus else "· "
-		var color: String = "#e0d0a0" if c == focus else "#b0a890"
-		roster_label.append_text("[color=%s]%s%s·%s[/color]\n" % [
-			color, mark, c.display_name, c.dao_path,
-		])
-		roster_label.append_text("  HP %d/%d  心魔 %d/%d\n" % [
-			c.hp, c.max_hp, c.heart_demon, c.max_heart_demon,
-		])
-		roster_label.append_text("  攻%d 防%d 速%d 閃%d%% 會%d%%\n" % [
-			c.attack_power, c.defense, c.speed,
-			int(round(c.dodge_chance * 100.0)),
-			int(round(c.crit_chance * 100.0)),
-		])
-	roster_label.append_text("\n[color=#a88888]敵方[/color]\n")
-	for c in state.combatants:
-		if c.is_ally() or not c.is_alive():
-			continue
-		roster_label.append_text("· %s  HP%d/%d  攻%d 防%d 速%d 會%d%%\n" % [
-			c.display_name, c.hp, c.max_hp, c.attack_power, c.defense, c.speed,
-			int(round(c.crit_chance * 100.0)),
-		])
-	roster_label.append_text("\n界線：我方≤欄%d｜敵≥欄%d" % [
-		state.ally_max_x + 1, state.enemy_min_x + 1,
+	if actor == null or not actor.is_alive():
+		actor_info.append_text("[color=#888]等待下一位…[/color]")
+		return
+	var side_col: String = "#c9b896" if actor.is_ally() else "#c98888"
+	var dao: String = (" · %s" % actor.dao_path) if actor.dao_path != "" else ""
+	actor_info.append_text("[color=%s]行動中[/color]\n" % side_col)
+	actor_info.append_text("[color=#e8dcc0]%s%s[/color]\n" % [actor.display_name, dao])
+	actor_info.append_text("HP %d/%d" % [actor.hp, actor.max_hp])
+	if actor.uses_heart_demon():
+		actor_info.append_text("  心魔 %d/%d" % [actor.heart_demon, actor.max_heart_demon])
+	actor_info.append_text("\n攻%d  防%d  速%d\n閃%d%%  會%d%%（×%.1f）\n" % [
+		actor.attack_power, actor.defense, actor.speed,
+		int(round(actor.dodge_chance * 100.0)),
+		int(round(actor.crit_chance * 100.0)),
+		actor.crit_multiplier,
 	])
+	actor_info.append_text("站位 欄%d 排%d\n" % [actor.grid_x + 1, actor.grid_y + 1])
+	if actor.is_ally() and not actor.skills.is_empty():
+		var names: PackedStringArray = PackedStringArray()
+		for s in actor.skills:
+			if s != null:
+				names.append(s.skill_name)
+		actor_info.append_text("技能：%s" % "／".join(names))
+
+
+func _refresh_inspect_panel() -> void:
+	for child in inspect_skills.get_children():
+		child.queue_free()
+	if inspected_enemy == null or not inspected_enemy.is_alive():
+		inspected_enemy = null
+		inspect_title.text = "點選敵方查看"
+		inspect_stats.clear()
+		inspect_stats.append_text("[color=#666]右欄留白——點戰場上的敵人顯示詳情。[/color]")
+		return
+	var e: Combatant = inspected_enemy
+	inspect_title.text = e.display_name
+	inspect_stats.clear()
+	inspect_stats.append_text("HP %d/%d\n攻%d  防%d  速%d\n閃%d%%  會%d%%（×%.1f）\n站位 欄%d 排%d" % [
+		e.hp, e.max_hp, e.attack_power, e.defense, e.speed,
+		int(round(e.dodge_chance * 100.0)),
+		int(round(e.crit_chance * 100.0)),
+		e.crit_multiplier,
+		e.grid_x + 1, e.grid_y + 1,
+	])
+	for skill in e.skills:
+		if skill == null:
+			continue
+		var row := Button.new()
+		row.text = skill.skill_name
+		row.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		row.custom_minimum_size = Vector2(0, 22)
+		row.tooltip_text = skill.get_full_description(e)
+		row.mouse_default_cursor_shape = Control.CURSOR_HELP
+		row.pressed.connect(_on_inspect_skill_pressed.bind(e, skill))
+		inspect_skills.add_child(row)
+
+
+func _on_inspect_skill_pressed(enemy: Combatant, skill: SkillData) -> void:
+	if enemy == null or skill == null:
+		return
+	inspect_stats.clear()
+	inspect_stats.append_text("HP %d/%d\n攻%d  防%d  速%d\n閃%d%%  會%d%%（×%.1f）\n站位 欄%d 排%d\n\n" % [
+		enemy.hp, enemy.max_hp, enemy.attack_power, enemy.defense, enemy.speed,
+		int(round(enemy.dodge_chance * 100.0)),
+		int(round(enemy.crit_chance * 100.0)),
+		enemy.crit_multiplier,
+		enemy.grid_x + 1, enemy.grid_y + 1,
+	])
+	inspect_stats.append_text(skill.get_full_description(enemy))
 
 
 func _refresh_hud() -> void:
@@ -583,7 +698,7 @@ func _refresh_hud() -> void:
 		return
 
 	var remaining: String = state.turn_order.remaining_label()
-	turn_order_label.text = "速度序：%s" % state.turn_order.order_label()
+	turn_order_label.text = "速度序：%s" % state.turn_order.order_label(false)
 	turn_order_label.tooltip_text = ("剩餘：%s" % remaining) if remaining != "" else turn_order_label.text
 
 	var actor: Combatant = state.current_actor()
@@ -610,12 +725,12 @@ func _refresh_hud() -> void:
 			hint_label.text = "「%s」——直接點合法%s" % [
 				confirmed_skill.skill_name if confirmed_skill else "技能", target_hint,
 			]
-			_set_action_buttons(false, true, false)
+			_set_action_buttons(false, false, false)
 		UiMode.PICK_MOVE:
 			hint_label.text = "點亮格移動一格（前後改欄心魔+%d）" % Combatant.MOVE_COLUMN_HEART_DEMON
 			_set_action_buttons(true, true, false)
 		UiMode.PICK_SACRIFICE_VICTIM:
-			hint_label.text = "點自身＝自願必成；點隊友＝強逼（可能失敗）"
+			hint_label.text = "點自身＝自願必成；點隊友＝強逼（懸停看成功率）"
 			_set_action_buttons(false, false, true)
 		UiMode.PICK_SACRIFICE_RITE:
 			hint_label.text = "選擇儀軌：血祭（爆發）或道基（探險團輔）"
@@ -648,11 +763,7 @@ func _set_action_buttons(can_move: bool, can_breathe: bool, can_sacrifice: bool)
 		and state.can_start_sacrifice(state.current_actor())
 	)
 	sacrifice_button.disabled = not sac_ok
-	blood_pill_button.disabled = state == null or state.blood_pill_charges <= 0 or not can_breathe
-	if state != null and state.blood_pill_charges > 0:
-		blood_pill_button.text = "血餘丹×%d" % state.blood_pill_charges
-	else:
-		blood_pill_button.text = "血餘丹"
+	_refresh_item_bag(can_breathe)
 
 
 func _refresh_skill_panel() -> void:
@@ -701,7 +812,7 @@ func _refresh_skill_panel() -> void:
 		for skill in show_for.skills:
 			var btn := Button.new()
 			btn.text = skill.skill_name
-			btn.custom_minimum_size = Vector2(120, 32)
+			btn.custom_minimum_size = Vector2(100, 32)
 			btn.clip_text = true
 			btn.pressed.connect(_on_skill_highlight.bind(show_for, skill))
 			if highlighted_skill != null and highlighted_skill.skill_id == skill.skill_id:
@@ -715,19 +826,19 @@ func _refresh_skill_panel() -> void:
 		if ui_mode == UiMode.PICK_MOVE:
 			skill_desc.text = "移動中：點相鄰亮格。前後改欄心魔+%d。" % Combatant.MOVE_COLUMN_HEART_DEMON
 		elif ui_mode == UiMode.PICK_SACRIFICE_VICTIM:
-			skill_desc.text = "點自身自願獻祭（必成，隊友心魔+8）；點隊友強逼（機率失敗）。每趟秘境僅一次。"
+			skill_desc.text = _sacrifice_victim_desc(actor)
 		elif ui_mode == UiMode.PICK_SACRIFICE_ENEMY:
 			skill_desc.text = state.describe_rite(sacrifice_victim, Combatant.RITE_BLOOD)
 		elif ui_mode == UiMode.PICK_BLOOD_PILL_TARGET:
 			skill_desc.text = "殘藥代償：血餘丹治療我方 %d。本場剩餘 %d。" % [
 				Combatant.ALCHEMY_BLOOD_PILL_HEAL, state.blood_pill_charges,
 			]
-		elif highlighted_skill != null:
-			skill_desc.text = highlighted_skill.get_full_description()
 		elif confirmed_skill != null:
-			skill_desc.text = confirmed_skill.get_full_description()
+			skill_desc.text = confirmed_skill.get_full_description(show_for)
+		elif highlighted_skill != null:
+			skill_desc.text = highlighted_skill.get_full_description(show_for)
 		else:
-			skill_desc.text = "點技能後直接點目標。移動／調息／獻祭在右側。"
+			skill_desc.text = "點技能後，右側顯示說明；再點目標施放。"
 
 		use_skill_button.visible = false
 		use_skill_button.disabled = true
@@ -890,41 +1001,79 @@ func _on_unit_clicked(combatant: Combatant) -> void:
 
 	if ui_mode == UiMode.PICK_SACRIFICE_ENEMY:
 		if combatant.is_ally() or not combatant.is_alive():
-			state.append_log("血祭需點選敵方。")
-			_refresh_log()
+			hint_label.text = "血祭需點選敵方"
 			return
 		_resolve_sacrifice(combatant)
 		return
 
 	if ui_mode == UiMode.PICK_BLOOD_PILL_TARGET:
 		if not combatant.is_ally() or not combatant.is_alive():
-			state.append_log("血餘丹需點選我方。")
-			_refresh_log()
+			hint_label.text = "血餘丹需點選我方"
 			return
 		_resolve_blood_pill(actor, combatant)
 		return
 
+	# 點敵：更新右下詳情（非結算模式皆可）
+	if not combatant.is_ally() and combatant.is_alive():
+		inspected_enemy = combatant
+		_refresh_inspect_panel()
+
 	if ui_mode == UiMode.PICK_TARGET and confirmed_skill != null and selected_attacker != null:
 		if not Targeting.can_target(confirmed_skill, selected_attacker, combatant):
-			var reason: String = Targeting.deny_reason(confirmed_skill, selected_attacker, combatant)
-			state.append_log("無法選此目標：%s" % reason)
-			_refresh_log()
+			hint_label.text = "無法選此目標：%s" % Targeting.deny_reason(
+				confirmed_skill, selected_attacker, combatant
+			)
+			_refresh_inspect_panel()
 			return
 		_resolve_player_action(combatant)
 		return
 
 	if combatant.is_ally():
 		if combatant != actor:
-			state.append_log("尚未輪到該單位（速度序）。")
-			_refresh_log()
+			hint_label.text = "尚未輪到該單位（速度序）"
 			return
 		selected_attacker = combatant
 		highlighted_skill = null
 		confirmed_skill = null
 		ui_mode = UiMode.PICK_SKILL
-		state.append_log("選定：%s —— 技能／移動／調息／獻祭。" % combatant.display_name)
+		hint_label.text = "輪到【%s】——選技能或右側行動" % combatant.display_name
 		_refresh_all()
 		return
+
+
+func _sacrifice_victim_desc(actor: Combatant) -> String:
+	var base: String = "點自身＝自願（必定成功）；點隊友＝強逼（有失敗風險）。懸停可看成功率。"
+	if hovered_sacrifice_unit == null or actor == null:
+		return base
+	if not hovered_sacrifice_unit.is_alive() or not hovered_sacrifice_unit.is_ally():
+		return base
+	var preview: Dictionary = state.sacrifice_success_preview(actor, hovered_sacrifice_unit)
+	return "%s\n→ 【%s】%s" % [
+		base, hovered_sacrifice_unit.display_name, str(preview.get("label", "")),
+	]
+
+
+func _on_unit_hovered(combatant: Combatant) -> void:
+	if ui_mode != UiMode.PICK_SACRIFICE_VICTIM:
+		return
+	if combatant == null or not combatant.is_alive() or not combatant.is_ally():
+		return
+	hovered_sacrifice_unit = combatant
+	var actor: Combatant = state.current_actor() if state != null else null
+	var preview: Dictionary = state.sacrifice_success_preview(actor, combatant) if state != null else {}
+	hint_label.text = "獻祭·%s：%s" % [
+		combatant.display_name, str(preview.get("label", "")),
+	]
+	_refresh_skill_panel()
+
+
+func _on_unit_unhovered(combatant: Combatant) -> void:
+	if hovered_sacrifice_unit != combatant:
+		return
+	hovered_sacrifice_unit = null
+	if ui_mode == UiMode.PICK_SACRIFICE_VICTIM:
+		hint_label.text = "點自身＝自願必成；點隊友＝強逼（懸停看成功率）"
+		_refresh_skill_panel()
 
 
 func _on_skill_highlight(unit: Combatant, skill: SkillData) -> void:
@@ -942,11 +1091,14 @@ func _on_skill_highlight(unit: Combatant, skill: SkillData) -> void:
 	if valids.is_empty():
 		confirmed_skill = null
 		ui_mode = UiMode.PICK_SKILL
-		state.append_log("「%s」目前沒有合法目標（檢查射程／站位）。" % skill.skill_name)
-		_refresh_all()
+		hint_label.text = "「%s」沒有合法目標" % skill.skill_name
+		_refresh_skill_panel()
 		return
 	ui_mode = UiMode.PICK_TARGET
-	state.append_log("選定「%s」——直接點合法目標（%d）。" % [skill.skill_name, valids.size()])
+	if skill.is_self_cast():
+		hint_label.text = "「%s」——再點自身發動" % skill.skill_name
+	else:
+		hint_label.text = "「%s」——淺色格為可選目標" % skill.skill_name
 	_refresh_all()
 
 
@@ -965,24 +1117,22 @@ func _on_cancel_skill_pressed() -> void:
 		return
 	if ui_mode == UiMode.PICK_TARGET:
 		confirmed_skill = null
+		highlighted_skill = null
 		ui_mode = UiMode.PICK_SKILL
-		state.append_log("取消目標選擇，回到技能。")
 	elif ui_mode == UiMode.PICK_MOVE:
 		ui_mode = UiMode.PICK_SKILL
-		state.append_log("取消移動。")
 	elif ui_mode in [
 		UiMode.PICK_SACRIFICE_VICTIM, UiMode.PICK_SACRIFICE_RITE,
 		UiMode.PICK_SACRIFICE_ENEMY, UiMode.PICK_BLOOD_PILL_TARGET,
 	]:
 		sacrifice_victim = null
 		sacrifice_rite = ""
+		hovered_sacrifice_unit = null
 		ui_mode = UiMode.PICK_SKILL
-		state.append_log("取消獻祭／血餘丹。")
 	else:
 		highlighted_skill = null
 		confirmed_skill = null
 		ui_mode = UiMode.PICK_SKILL
-		state.append_log("取消技能選擇。")
 	_refresh_all()
 
 
@@ -1046,7 +1196,6 @@ func _on_move_pressed() -> void:
 		return
 	if ui_mode == UiMode.PICK_MOVE:
 		ui_mode = UiMode.PICK_SKILL
-		state.append_log("取消移動。")
 		_refresh_all()
 		return
 	var cells: Array[Vector2i] = state.list_move_cells(actor)
@@ -1099,13 +1248,14 @@ func _on_sacrifice_pressed() -> void:
 		return
 	if ui_mode == UiMode.PICK_SACRIFICE_VICTIM:
 		ui_mode = UiMode.PICK_SKILL
-		state.append_log("取消獻祭。")
+		hovered_sacrifice_unit = null
 		_refresh_all()
 		return
 	highlighted_skill = null
 	confirmed_skill = null
 	sacrifice_victim = null
 	sacrifice_rite = ""
+	hovered_sacrifice_unit = null
 	selected_attacker = actor
 	ui_mode = UiMode.PICK_SACRIFICE_VICTIM
 	state.append_log("%s 起念獻祭——點自身或隊友。" % actor.display_name)
@@ -1203,7 +1353,52 @@ func _resolve_sacrifice(enemy_target: Combatant) -> void:
 	_drive_phase()
 
 
-func _on_blood_pill_pressed() -> void:
+func _refresh_item_bag(can_use_items: bool) -> void:
+	if item_grid == null:
+		return
+	if item_grid.get_child_count() != ITEM_BAG_SLOTS:
+		_build_item_bag_slots()
+	var charges: int = state.blood_pill_charges if state != null else 0
+	var items: Array[Dictionary] = []
+	if charges > 0:
+		items.append({
+			"id": ITEM_ID_BLOOD_PILL,
+			"label": "血餘丹×%d" % charges if charges > 1 else "血餘丹",
+			"tip": "殘藥代償：治療我方 %d。點選後再點目標。" % Combatant.ALCHEMY_BLOOD_PILL_HEAL,
+		})
+	for i in range(ITEM_BAG_SLOTS):
+		var slot: Button = item_grid.get_child(i) as Button
+		if slot == null:
+			continue
+		var conns: Array = slot.pressed.get_connections()
+		for c in conns:
+			slot.pressed.disconnect(c.callable)
+		slot.modulate = Color.WHITE
+		if i < items.size():
+			var it: Dictionary = items[i]
+			var item_id: StringName = it["id"] as StringName
+			slot.text = str(it["label"])
+			slot.tooltip_text = str(it["tip"])
+			var allow: bool = can_use_items
+			if ui_mode == UiMode.PICK_BLOOD_PILL_TARGET and item_id == ITEM_ID_BLOOD_PILL:
+				allow = true
+				slot.modulate = Color(1.25, 1.2, 0.9)
+			slot.disabled = not allow
+			_style_item_slot(slot, true)
+			slot.pressed.connect(_on_item_slot_pressed.bind(item_id))
+		else:
+			slot.text = ""
+			slot.tooltip_text = "空欄"
+			slot.disabled = true
+			_style_item_slot(slot, false)
+
+
+func _on_item_slot_pressed(item_id: StringName) -> void:
+	if item_id == ITEM_ID_BLOOD_PILL:
+		_on_blood_pill_item_pressed()
+
+
+func _on_blood_pill_item_pressed() -> void:
 	if state.is_ended() or ui_mode == UiMode.RESOLVING:
 		return
 	if state.phase() != BattlePhase.Phase.PLAYER_TURN:
@@ -1212,19 +1407,16 @@ func _on_blood_pill_pressed() -> void:
 	if actor == null or not actor.is_ally():
 		return
 	if state.blood_pill_charges <= 0:
-		state.append_log("本場血餘丹已盡。")
-		_refresh_log()
 		return
 	if ui_mode == UiMode.PICK_BLOOD_PILL_TARGET:
 		ui_mode = UiMode.PICK_SKILL
-		state.append_log("取消血餘丹。")
 		_refresh_all()
 		return
 	highlighted_skill = null
 	confirmed_skill = null
 	selected_attacker = actor
 	ui_mode = UiMode.PICK_BLOOD_PILL_TARGET
-	state.append_log("準備使用血餘丹——點我方目標。")
+	hint_label.text = "血餘丹——點我方治療目標"
 	_refresh_all()
 
 

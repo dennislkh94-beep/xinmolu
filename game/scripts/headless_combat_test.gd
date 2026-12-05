@@ -21,11 +21,17 @@ func _init() -> void:
 	failures += _test_speed_initiative_order()
 	failures += _test_sacrifice_self_blood_and_once()
 	failures += _test_force_sacrifice_chance_bounds()
+	failures += _test_force_sacrifice_tiers()
 	failures += _test_alchemy_dao_regen_and_pill()
 	failures += _test_sacrifice_exclude_next_stage()
 	failures += _test_enemy_crit_adds_heart_demon()
 	failures += _test_frontier_push_after_empty_round()
 	failures += _test_default_party_positions()
+	failures += _test_enemy_can_target_allies()
+	failures += _test_enemy_ai_not_only_alchemy()
+	failures += _test_party_skill_kits()
+	failures += _test_status_vuln_focus_poison_taunt()
+	failures += _test_damage_range_estimate()
 	failures += _test_full_auto_skirmish()
 	failures += _test_telemetry_disabled_under_headless_by_default()
 	failures += _test_telemetry_write_smoke_when_enabled()
@@ -240,6 +246,30 @@ func _test_sacrifice_self_blood_and_once() -> int:
 	return _expect(ok_dmg and ok_dead and ok_spike and ok_once, "sacrifice_self_blood_once")
 
 
+func _test_force_sacrifice_tiers() -> int:
+	var ok: bool = (
+		BattleState.force_sacrifice_tier(1.0) == "必定成功"
+		and BattleState.force_sacrifice_tier(0.80) == "極高"
+		and BattleState.force_sacrifice_tier(0.65) == "高"
+		and BattleState.force_sacrifice_tier(0.50) == "中"
+		and BattleState.force_sacrifice_tier(0.35) == "低"
+		and BattleState.force_sacrifice_tier(0.20) == "極低"
+	)
+	var state := BattleState.new(3)
+	var actor := Combatant.new("a", "A", Combatant.CombatSide.ALLY, 1, 0, {
+		"max_hp": 50, "heart_demon": 10, "max_heart_demon": 20,
+	})
+	var victim := Combatant.new("v", "V", Combatant.CombatSide.ALLY, 0, 1, {
+		"max_hp": 50, "heart_demon": 0, "max_heart_demon": 20,
+	})
+	state.add_combatant(actor)
+	state.add_combatant(victim)
+	var self_p: Dictionary = state.sacrifice_success_preview(actor, actor)
+	var force_p: Dictionary = state.sacrifice_success_preview(actor, victim)
+	ok = ok and str(self_p.get("tier", "")) == "必定成功" and str(force_p.get("tier", "")) != ""
+	return _expect(ok, "force_sacrifice_tiers")
+
+
 func _test_force_sacrifice_chance_bounds() -> int:
 	var state := BattleState.new(2)
 	var actor := Combatant.new("a", "A", Combatant.CombatSide.ALLY, 0, 0, {
@@ -370,6 +400,146 @@ func _test_default_party_positions() -> int:
 	return _expect(ok, "default_party_positions")
 
 
+func _test_enemy_can_target_allies() -> int:
+	var state := BattleState.new(8)
+	var ally := Combatant.new("a", "我", Combatant.CombatSide.ALLY, 1, 1, {
+		"max_hp": 100, "defense": 0, "speed": 5,
+	})
+	var enemy := Combatant.new("e", "敵", Combatant.CombatSide.ENEMY, 2, 1, {
+		"max_hp": 50, "attack_power": 20, "defense": 0, "speed": 15,
+		"dodge_chance": 0.0, "crit_chance": 0.0,
+		"skills": [SkillData.make_attack("slash", "撕", "撕", 1.0, 1, 2)],
+	})
+	state.add_combatant(ally)
+	state.add_combatant(enemy)
+	state.begin_battle()
+	while state.current_actor() != null and state.current_actor().id != "e" and not state.is_ended():
+		state.finish_actor_turn()
+	var before: int = ally.hp
+	var r: Dictionary = state.enemy_ai_act()
+	var ok: bool = not r.is_empty() and ally.hp < before
+	return _expect(ok, "enemy_can_target_allies")
+
+
+func _test_enemy_ai_not_only_alchemy() -> int:
+	var state := BattleState.new(42)
+	var body := Combatant.new("b", "墨淵", Combatant.CombatSide.ALLY, 1, 0, {
+		"dao_path": Combatant.DAO_BODY, "max_hp": 100, "defense": 2, "speed": 5,
+	})
+	var sword := Combatant.new("s", "青煙", Combatant.CombatSide.ALLY, 1, 1, {
+		"dao_path": Combatant.DAO_SWORD, "max_hp": 100, "defense": 2, "speed": 5,
+	})
+	var alch := Combatant.new("p", "苦葵", Combatant.CombatSide.ALLY, 1, 2, {
+		"dao_path": Combatant.DAO_ALCHEMY, "max_hp": 100, "defense": 2, "speed": 5,
+	})
+	var enemy := Combatant.new("e", "敵", Combatant.CombatSide.ENEMY, 2, 1, {
+		"max_hp": 200, "attack_power": 10, "defense": 0, "speed": 20,
+		"dodge_chance": 0.0, "crit_chance": 0.0,
+		"skills": [SkillData.make_attack("hit", "打", "打", 1.0, 1, 2)],
+	})
+	state.add_combatant(body)
+	state.add_combatant(sword)
+	state.add_combatant(alch)
+	state.add_combatant(enemy)
+	var hits: Dictionary = {"b": 0, "s": 0, "p": 0}
+	for i in range(60):
+		body.hp = 100
+		sword.hp = 100
+		alch.hp = 100
+		var choice: Dictionary = state._pick_enemy_action(enemy)
+		if choice.is_empty():
+			continue
+		var tid: String = (choice["target"] as Combatant).id
+		if hits.has(tid):
+			hits[tid] = int(hits[tid]) + 1
+	var spread: int = 0
+	for k in hits.keys():
+		if int(hits[k]) > 0:
+			spread += 1
+	# 加權隨機下，60 次應打到至少兩種目標，且藥修不應獨佔絕大多數
+	var ok: bool = spread >= 2 and int(hits["p"]) < 50
+	return _expect(ok, "enemy_ai_not_only_alchemy")
+
+
+func _test_party_skill_kits() -> int:
+	var allies: Array[Combatant] = BattleState.make_party_allies()
+	var by_id: Dictionary = {}
+	for a in allies:
+		by_id[a.id] = a
+	var sw: Combatant = by_id["ally_sword"]
+	var bd: Combatant = by_id["ally_body"]
+	var al: Combatant = by_id["ally_alchemy"]
+	var ok: bool = (
+		sw.skills.size() == 3
+		and String(sw.skills[1].skill_id) == "ask_blade"
+		and sw.skills[1].self_heart_demon == 4
+		and sw.skills[2].is_self_cast()
+		and sw.skills[2].apply_focus_turns == 3
+		and bd.skills.size() == 2
+		and bd.skills[0].apply_vulnerable_turns == 2
+		and bd.skills[1].apply_taunt_turns == 2
+		and bd.skills[1].apply_fortify_turns == 2
+		and al.skills.size() == 3
+		and al.skills[0].heal_heart_demon == 3
+		and al.skills[1].target_type == SkillData.TargetType.ALLY_COLUMN
+		and al.skills[2].apply_poison_stacks == 2
+	)
+	return _expect(ok, "party_skill_kits")
+
+
+func _test_status_vuln_focus_poison_taunt() -> int:
+	var state := BattleState.new(11)
+	var sword := Combatant.new("s", "劍", Combatant.CombatSide.ALLY, 1, 1, {
+		"max_hp": 80, "attack_power": 20, "defense": 0, "speed": 20,
+		"dodge_chance": 0.0, "crit_chance": 0.0, "heart_demon": 0,
+		"skills": BattleState._sword_skills(),
+	})
+	var body := Combatant.new("b", "體", Combatant.CombatSide.ALLY, 1, 2, {
+		"max_hp": 100, "attack_power": 18, "defense": 4, "speed": 10,
+		"dodge_chance": 0.0, "crit_chance": 0.0, "heart_demon": 0,
+		"skills": BattleState._body_skills(),
+	})
+	var enemy := Combatant.new("e", "敵", Combatant.CombatSide.ENEMY, 2, 1, {
+		"max_hp": 120, "attack_power": 10, "defense": 2, "speed": 5,
+		"dodge_chance": 0.0, "crit_chance": 0.0,
+	})
+	state.add_combatant(sword)
+	state.add_combatant(body)
+	state.add_combatant(enemy)
+	state.begin_battle()
+	# 劍：凝鋒
+	var focus_sk: SkillData = sword.get_skill("sword_focus")
+	state.perform_skill(sword, sword, focus_sk)
+	var ok_focus: bool = sword.has_status(Combatant.STATUS_FOCUS)
+	# 體：鎮脈拳上易傷
+	var punch: SkillData = body.get_skill("pulse_fist")
+	state.perform_skill(body, enemy, punch)
+	var ok_vuln: bool = enemy.has_status(Combatant.STATUS_VULNERABLE)
+	# 體：嘲諷固防
+	var guard: SkillData = body.get_skill("bone_guard")
+	state.perform_skill(body, body, guard)
+	var ok_taunt: bool = body.has_status(Combatant.STATUS_TAUNT) and body.has_status(Combatant.STATUS_FORTIFY)
+	# 藥毒：用臨時技能
+	var poison_sk := SkillData.make_attack("toxin_needle", "試毒針", "毒", 0.85, 1, 3)
+	poison_sk.apply_poison_stacks = 2
+	state.perform_skill(sword, enemy, poison_sk)
+	var ok_poison: bool = enemy.has_status(Combatant.STATUS_POISON) \
+		and enemy.get_status_stacks(Combatant.STATUS_POISON) >= 2
+	return _expect(ok_focus and ok_vuln and ok_taunt and ok_poison, "status_vuln_focus_poison_taunt")
+
+
+func _test_damage_range_estimate() -> int:
+	var caster := Combatant.new("c", "C", Combatant.CombatSide.ALLY, 1, 1, {
+		"max_hp": 80, "attack_power": 18, "defense": 0, "heart_demon": 0,
+		"crit_multiplier": 2.0,
+	})
+	var skill := SkillData.make_attack("a", "A", "A", 1.0, 1, 2)
+	var rng: Vector2i = CombatMath.estimate_damage_range(caster, skill)
+	var desc: String = skill.get_full_description(caster)
+	var ok: bool = rng.x >= 1 and rng.y >= rng.x and ("傷害約" in desc) and not ("倍率" in desc)
+	return _expect(ok, "damage_range_estimate")
+
+
 func _test_full_auto_skirmish() -> int:
 	var state := BattleState.make_demo_battle(99)
 	var safety: int = 0
@@ -410,9 +580,9 @@ func _new_telemetry_instance() -> Node:
 func _test_telemetry_disabled_under_headless_by_default() -> int:
 	## --headless 時 _ready 應關閉寫入，避免污染試玩檔。
 	var telem: Node = _new_telemetry_instance()
-	var ok_disabled: bool = bool(telem.get("enabled")) == false
+	var ok: bool = bool(telem.get("enabled")) == false
 	telem.free()
-	return _expect(ok_disabled, "telemetry_disabled_headless")
+	return _expect(ok, "telemetry_disabled_headless")
 
 
 func _test_telemetry_write_smoke_when_enabled() -> int:

@@ -1,15 +1,18 @@
 class_name SkillData
 extends Resource
-## 技能資料：效果 + 射程／排位（站位決策用）。
+## 技能資料：效果 + 射程／排位／狀態附加（站位決策用）。
 
 enum TargetType {
 	ENEMY_SINGLE,
 	ALLY_SINGLE,
+	ALLY_COLUMN,
+	SELF,
 }
 
 enum EffectKind {
 	ATTACK,
 	HEAL,
+	BUFF,
 }
 
 enum RowRule {
@@ -29,6 +32,16 @@ enum RowRule {
 @export var range_min: int = 1
 @export var range_max: int = 2
 @export var row_rule: RowRule = RowRule.ANY
+
+## —— 附加效果（見 docs/COMBAT_MATH.md）——
+@export var self_heart_demon: int = 0
+@export var heal_heart_demon: int = 0
+@export var apply_vulnerable_turns: int = 0
+@export var apply_taunt_turns: int = 0
+@export var apply_fortify_turns: int = 0
+@export var fortify_defense: int = 0
+@export var apply_focus_turns: int = 0
+@export var apply_poison_stacks: int = 0
 
 
 static func make_attack(
@@ -77,7 +90,7 @@ static func make(p_id: String, p_name: String, p_desc: String) -> SkillData:
 
 
 func needs_target() -> bool:
-	return true
+	return target_type != TargetType.SELF
 
 
 func is_enemy_target() -> bool:
@@ -85,20 +98,65 @@ func is_enemy_target() -> bool:
 
 
 func is_ally_target() -> bool:
-	return target_type == TargetType.ALLY_SINGLE
+	return (
+		target_type == TargetType.ALLY_SINGLE
+		or target_type == TargetType.ALLY_COLUMN
+		or target_type == TargetType.SELF
+	)
 
 
 func is_heal() -> bool:
 	return effect_kind == EffectKind.HEAL
 
 
-func get_full_description() -> String:
-	var target_label: String = "敵方單體" if is_enemy_target() else "我方單體（含自己）"
+func is_buff() -> bool:
+	return effect_kind == EffectKind.BUFF
+
+
+func is_self_cast() -> bool:
+	return target_type == TargetType.SELF
+
+
+func get_full_description(caster: Combatant = null) -> String:
+	var target_label: String
+	match target_type:
+		TargetType.ENEMY_SINGLE:
+			target_label = "敵方單體"
+		TargetType.ALLY_SINGLE:
+			target_label = "我方單體（含自己）"
+		TargetType.ALLY_COLUMN:
+			target_label = "我方同欄全體"
+		TargetType.SELF:
+			target_label = "自身"
+		_:
+			target_label = "—"
 	var effect_line: String
 	if is_heal():
-		effect_line = "效果：治療 %d" % heal_amount
+		effect_line = "治療 %d" % heal_amount
+		if heal_heart_demon > 0:
+			effect_line += " · 目標心魔−%d" % heal_heart_demon
+	elif is_buff():
+		effect_line = "增益／控場"
 	else:
-		effect_line = "效果：攻擊×%.2f · 欄距%d–%d" % [power_multiplier, range_min, range_max]
+		if caster != null:
+			var rng: Vector2i = CombatMath.estimate_damage_range(caster, self)
+			effect_line = "傷害約 %d–%d · 欄距%d–%d" % [rng.x, rng.y, range_min, range_max]
+		else:
+			effect_line = "攻擊倍率×%.2f · 欄距%d–%d" % [power_multiplier, range_min, range_max]
+	var extras: PackedStringArray = PackedStringArray()
+	if self_heart_demon > 0:
+		extras.append("自身心魔+%d" % self_heart_demon)
+	if apply_vulnerable_turns > 0:
+		extras.append("易傷%d回" % apply_vulnerable_turns)
+	if apply_taunt_turns > 0:
+		extras.append("嘲諷%d回" % apply_taunt_turns)
+	if apply_fortify_turns > 0:
+		extras.append("防+%d（%d回）" % [fortify_defense, apply_fortify_turns])
+	if apply_focus_turns > 0:
+		extras.append("集氣%d回" % apply_focus_turns)
+	if apply_poison_stacks > 0:
+		extras.append("上毒+%d層" % apply_poison_stacks)
+	var extra_line: String = ("\n附加：" + "、".join(extras)) if not extras.is_empty() else ""
 	var row_line: String = ""
 	match row_rule:
 		RowRule.SAME_ROW:
@@ -107,4 +165,4 @@ func get_full_description() -> String:
 			row_line = "\n排位：同排或鄰排"
 		_:
 			row_line = ""
-	return "目標：%s\n%s%s\n%s" % [target_label, effect_line, row_line, description]
+	return "目標：%s\n%s%s%s\n%s" % [target_label, effect_line, extra_line, row_line, description]
