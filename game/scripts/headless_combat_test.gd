@@ -27,6 +27,8 @@ func _init() -> void:
 	failures += _test_frontier_push_after_empty_round()
 	failures += _test_default_party_positions()
 	failures += _test_full_auto_skirmish()
+	failures += _test_telemetry_disabled_under_headless_by_default()
+	failures += _test_telemetry_write_smoke_when_enabled()
 
 	if failures == 0:
 		print("ALL_TESTS_PASSED")
@@ -395,3 +397,55 @@ func _test_full_auto_skirmish() -> int:
 	var ok: bool = state.is_ended() and state.winner in ["ally", "enemy", "draw"]
 	print("skirmish_winner=%s rounds~=%d" % [state.winner, state.round_index])
 	return _expect(ok, "full_auto_skirmish")
+
+
+func _new_telemetry_instance() -> Node:
+	## --script 的 _init 時 Autoload 可能尚未掛上；直接實例化腳本驗證行為。
+	var script: Script = load("res://scripts/playtest_telemetry.gd") as Script
+	var telem: Node = script.new() as Node
+	telem.call("_ready")
+	return telem
+
+
+func _test_telemetry_disabled_under_headless_by_default() -> int:
+	## --headless 時 _ready 應關閉寫入，避免污染試玩檔。
+	var telem: Node = _new_telemetry_instance()
+	var ok_disabled: bool = bool(telem.get("enabled")) == false
+	telem.free()
+	return _expect(ok_disabled, "telemetry_disabled_headless")
+
+
+func _test_telemetry_write_smoke_when_enabled() -> int:
+	var telem: Node = _new_telemetry_instance()
+	var smoke_name: String = "playtest_telemetry_smoke.jsonl"
+	var smoke_path: String = "user://%s" % smoke_name
+	telem.set("enabled", true)
+	telem.set("file_path", smoke_path)
+	telem.set("run_id", "")
+	var dir := DirAccess.open("user://")
+	if dir != null and dir.file_exists(smoke_name):
+		dir.remove(smoke_name)
+
+	telem.call("begin_run")
+	telem.set("stage_id", "stage_1")
+	telem.call("emit_event", "action_breathe", {
+		"actor_id": "t", "relieved": 1, "heart_demon": 0,
+	})
+	telem.call("end_run", "clear", 3, false)
+
+	var ok_file: bool = FileAccess.file_exists(smoke_path)
+	var ok_content: bool = false
+	if ok_file:
+		var f := FileAccess.open(smoke_path, FileAccess.READ)
+		var text: String = f.get_as_text()
+		f.close()
+		ok_content = (
+			text.contains("run_start")
+			and text.contains("action_breathe")
+			and text.contains("run_end")
+		)
+
+	if dir != null and dir.file_exists(smoke_name):
+		dir.remove(smoke_name)
+	telem.free()
+	return _expect(ok_file and ok_content, "telemetry_write_smoke")

@@ -54,3 +54,7 @@ venv/
 *.log
 *.tmp
 *.temp
+
+# Local playtest exports (copy out of user:// for analysis; don't commit raw dumps)
+playtest_events*.jsonl
+**/playtest_events.jsonl

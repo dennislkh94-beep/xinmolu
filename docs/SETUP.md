@@ -39,6 +39,29 @@ $Project = "C:\Users\user\Projects\xinmolu\game"
 
 ---
 
+## 試玩抉擇紀錄（JSONL）
+
+手玩（F5）時，Autoload `PlaytestTelemetry` 會把技能／移動／調息／獻祭／走火／關卡勝負寫入：
+
+`user://playtest_events.jsonl`
+
+開第一關時戰鬥日誌會印出**本機絕對路徑**。詳細假說與 KPI 見 [`PLAYTEST_ANALYTICS.md`](PLAYTEST_ANALYTICS.md)。
+
+`--headless` 測試預設**不寫入**。熟悉度可在開打前於遠端除錯器設 `PlaytestTelemetry.familiarity` 為 `first` 或 `familiar`。
+
+分析（收集多名玩家的 jsonl 後）：
+
+```powershell
+cd C:\Users\user\Projects\xinmolu
+python tools/analyze_playtest.py path\to\playtest_events.jsonl
+# 範例資料（驗證腳本用）：
+python tools/analyze_playtest.py tools/sample_playtest_events.jsonl
+```
+
+腳本會印 `PASS`／`WARN`／`FAIL`。凑滿約 10+ 完整 run 再調參較穩。
+
+---
+
 ## 「建設遊戲」建議順序
 
 本專案是**驗證切片**，不是一次做完商業成品。建議：

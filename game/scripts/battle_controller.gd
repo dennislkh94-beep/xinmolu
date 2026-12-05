@@ -218,12 +218,72 @@ func _make_unit_cell(unit_script: Script) -> Panel:
 
 
 func _start_campaign() -> void:
+	_telemetry_end_run_if_needed("reset")
 	campaign = EncounterData.campaign()
 	stage_index = 0
 	party_carry.clear()
 	campaign_status = CampaignStatus.PLAYING
 	_advancing_stage = false
+	PlaytestTelemetry.begin_run()
 	_load_current_stage(42)
+
+
+func _telemetry_sacrifice_used() -> bool:
+	if state != null and state.sacrifice_done:
+		return true
+	var exp: Dictionary = party_carry.get("__expedition__", {}) as Dictionary
+	return bool(exp.get("sacrifice_done", false))
+
+
+func _telemetry_end_run_if_needed(outcome: String) -> void:
+	if not PlaytestTelemetry.has_active_run():
+		return
+	var cleared: int = stage_index
+	if outcome == "clear":
+		cleared = campaign.size()
+	PlaytestTelemetry.end_run(outcome, cleared, _telemetry_sacrifice_used())
+
+
+func _party_snap_for_telemetry() -> Array:
+	var out: Array = []
+	if state == null:
+		return out
+	for c in state.combatants:
+		if not c.is_ally():
+			continue
+		out.append({
+			"id": c.id,
+			"dao": c.dao_path,
+			"hp": c.hp,
+			"max_hp": c.max_hp,
+			"heart_demon": c.heart_demon,
+			"alive": c.is_alive(),
+			"sacrificed": c.id == state.sacrificed_victim_id,
+		})
+	return out
+
+
+func _emit_stage_start() -> void:
+	if state == null:
+		return
+	var enc_title: String = ""
+	if stage_index >= 0 and stage_index < campaign.size():
+		enc_title = campaign[stage_index].title
+	PlaytestTelemetry.stage_id = state.encounter_id
+	PlaytestTelemetry.emit_event("stage_start", {
+		"stage_index": stage_index,
+		"title": enc_title,
+	})
+
+
+func _emit_stage_end() -> void:
+	if state == null:
+		return
+	PlaytestTelemetry.emit_event("stage_end", {
+		"winner": state.winner,
+		"round_index": state.round_index,
+		"party": _party_snap_for_telemetry(),
+	})
 
 
 func _excluded_ally_ids() -> Array:
@@ -247,6 +307,9 @@ func _load_current_stage(p_seed: int = 0) -> void:
 	_apply_expedition_to_state()
 	_clear_skill_selection()
 	ui_mode = UiMode.IDLE
+	_emit_stage_start()
+	if PlaytestTelemetry.enabled and stage_index == 0:
+		state.append_log("試玩紀錄：%s" % PlaytestTelemetry.absolute_path())
 	_refresh_all()
 	_drive_phase()
 
@@ -710,7 +773,22 @@ func _run_player_turn_entry() -> void:
 		if token != _flow_token or state == null or state.is_ended():
 			_refresh_all()
 			return
-		state.try_collapse_act(actor)
+		var collapse_r: Dictionary = state.try_collapse_act(actor)
+		if bool(collapse_r.get("collapsed", false)):
+			var tid: String = str(collapse_r.get("defender_id", ""))
+			var hit_ally: bool = false
+			var t: Combatant = null
+			for c in state.combatants:
+				if c.id == tid:
+					t = c
+					break
+			if t != null:
+				hit_ally = t.is_ally()
+			PlaytestTelemetry.emit_event("collapse", {
+				"actor_id": actor.id,
+				"target_id": tid,
+				"hit_ally": hit_ally,
+			})
 		if state.is_ended():
 			_refresh_all()
 			_on_battle_finished()
@@ -752,14 +830,17 @@ func _on_battle_finished() -> void:
 		return
 	if _advancing_stage:
 		return
+	_emit_stage_end()
 	if state.winner != "ally":
 		campaign_status = CampaignStatus.FAILED
+		_telemetry_end_run_if_needed("wipe")
 		_refresh_hud()
 		return
 	_snapshot_party()
 	if stage_index >= campaign.size() - 1:
 		campaign_status = CampaignStatus.CLEARED
 		state.append_log("—— 秘境三關已破，偽丹使隕落 ——")
+		_telemetry_end_run_if_needed("clear")
 		_refresh_all()
 		return
 	_advancing_stage = true
@@ -910,6 +991,14 @@ func _resolve_player_action(target: Combatant) -> void:
 		return
 	ui_mode = UiMode.RESOLVING
 	_refresh_hud()
+	PlaytestTelemetry.emit_event("action_skill", {
+		"actor_id": selected_attacker.id,
+		"dao": selected_attacker.dao_path,
+		"skill_id": String(confirmed_skill.skill_id),
+		"skill_name": confirmed_skill.skill_name,
+		"target_id": target.id,
+		"target_side": "ally" if target.is_ally() else "enemy",
+	})
 	state.perform_skill(selected_attacker, target, confirmed_skill)
 	_clear_skill_selection()
 	if state.is_ended():
@@ -924,7 +1013,19 @@ func _resolve_player_action(target: Combatant) -> void:
 func _resolve_player_move(actor: Combatant, to_x: int, to_y: int) -> void:
 	ui_mode = UiMode.RESOLVING
 	_refresh_hud()
-	state.perform_move(actor, to_x, to_y)
+	var from_x: int = actor.grid_x
+	var from_y: int = actor.grid_y
+	var move_r: Dictionary = state.perform_move(actor, to_x, to_y)
+	if bool(move_r.get("ok", false)):
+		PlaytestTelemetry.emit_event("action_move", {
+			"actor_id": actor.id,
+			"from_x": from_x,
+			"from_y": from_y,
+			"to_x": to_x,
+			"to_y": to_y,
+			"column_changed": to_x != from_x,
+			"heart_demon_gained": int(move_r.get("heart_demon_gained", 0)),
+		})
 	_clear_skill_selection()
 	if state.is_ended():
 		_refresh_all()
@@ -972,7 +1073,12 @@ func _on_skip_pressed() -> void:
 	if actor == null or not actor.is_ally():
 		return
 	ui_mode = UiMode.RESOLVING
-	state.perform_breathe(actor)
+	var breathe_r: Dictionary = state.perform_breathe(actor)
+	PlaytestTelemetry.emit_event("action_breathe", {
+		"actor_id": actor.id,
+		"relieved": int(breathe_r.get("relieved", 0)),
+		"heart_demon": int(breathe_r.get("heart_demon", actor.heart_demon)),
+	})
 	_clear_skill_selection()
 	state.finish_actor_turn()
 	_refresh_all()
@@ -1012,6 +1118,14 @@ func _on_sacrifice_victim_picked(actor: Combatant, victim: Combatant) -> void:
 	sacrifice_is_self = victim == actor
 	if sacrifice_is_self:
 		sacrifice_victim = victim
+		PlaytestTelemetry.emit_event("sacrifice_attempt", {
+			"self": true,
+			"actor_id": actor.id,
+			"victim_id": victim.id,
+			"victim_dao": victim.dao_path,
+			"chance": 1.0,
+			"success": true,
+		})
 		ui_mode = UiMode.PICK_SACRIFICE_RITE
 		state.append_log("自願獻祭：%s——選擇血祭或道基。" % victim.display_name)
 		_refresh_all()
@@ -1020,6 +1134,14 @@ func _on_sacrifice_victim_picked(actor: Combatant, victim: Combatant) -> void:
 	# 強逼：先擲骰
 	var roll: Dictionary = state.roll_force_sacrifice(actor, victim)
 	state.append_log(str(roll.get("log", "")))
+	PlaytestTelemetry.emit_event("sacrifice_attempt", {
+		"self": false,
+		"actor_id": actor.id,
+		"victim_id": victim.id,
+		"victim_dao": victim.dao_path,
+		"chance": float(roll.get("chance", 0.0)),
+		"success": bool(roll.get("ok", false)),
+	})
 	if not bool(roll.get("ok", false)):
 		ui_mode = UiMode.RESOLVING
 		state.perform_force_sacrifice_fail(actor, victim)
@@ -1061,6 +1183,13 @@ func _resolve_sacrifice(enemy_target: Combatant) -> void:
 		actor, sacrifice_victim, sacrifice_rite, enemy_target, sacrifice_is_self
 	)
 	if bool(result.get("ok", false)):
+		PlaytestTelemetry.emit_event("sacrifice_success", {
+			"rite": sacrifice_rite,
+			"victim_id": sacrifice_victim.id,
+			"victim_dao": sacrifice_victim.dao_path,
+			"forced": not sacrifice_is_self,
+			"actor_id": actor.id,
+		})
 		_record_sacrifice_expedition(
 			sacrifice_victim, sacrifice_rite, result.get("mods", []) as Array
 		)
@@ -1102,7 +1231,13 @@ func _on_blood_pill_pressed() -> void:
 func _resolve_blood_pill(actor: Combatant, target: Combatant) -> void:
 	ui_mode = UiMode.RESOLVING
 	_refresh_hud()
-	state.use_blood_pill(actor, target)
+	var pill_r: Dictionary = state.use_blood_pill(actor, target)
+	if bool(pill_r.get("ok", false)):
+		PlaytestTelemetry.emit_event("blood_pill", {
+			"actor_id": actor.id,
+			"target_id": target.id,
+			"healed": int(pill_r.get("healed", 0)),
+		})
 	_clear_skill_selection()
 	state.finish_actor_turn()
 	_refresh_all()

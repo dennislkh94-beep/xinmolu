@@ -20,6 +20,10 @@ run/main_scene="res://scenes/battle.tscn"
 config/features=PackedStringArray("4.7", "Forward Plus")
 config/icon="res://icon.svg"
 
+[autoload]
+
+PlaytestTelemetry="*res://scripts/playtest_telemetry.gd"
+
 [display]
 
 window/size/viewport_width=1280

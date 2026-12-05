@@ -1,0 +1,12 @@
+{"ts":"2026-12-05T16:00:00","schema":1,"session_id":"sess_1","run_id":"run_a","stage_id":"","build":"dev","event":"run_start","familiarity":"first"}
+{"ts":"2026-12-05T16:00:01","schema":1,"session_id":"sess_1","run_id":"run_a","stage_id":"stage_1","build":"dev","event":"stage_start","stage_index":0,"title":"第一關"}
+{"ts":"2026-12-05T16:00:10","schema":1,"session_id":"sess_1","run_id":"run_a","stage_id":"stage_1","build":"dev","event":"action_skill","actor_id":"ally_sword","dao":"剑修","skill_id":"smoke_pierce","target_id":"e1","target_side":"enemy"}
+{"ts":"2026-12-05T16:00:12","schema":1,"session_id":"sess_1","run_id":"run_a","stage_id":"stage_1","build":"dev","event":"action_breathe","actor_id":"ally_body","relieved":4,"heart_demon":2}
+{"ts":"2026-12-05T16:01:00","schema":1,"session_id":"sess_1","run_id":"run_a","stage_id":"stage_1","build":"dev","event":"stage_end","winner":"ally","round_index":4,"party":[]}
+{"ts":"2026-12-05T16:02:00","schema":1,"session_id":"sess_1","run_id":"run_a","stage_id":"stage_boss","build":"dev","event":"stage_end","winner":"ally","round_index":6,"party":[]}
+{"ts":"2026-12-05T16:02:01","schema":1,"session_id":"sess_1","run_id":"run_a","stage_id":"stage_boss","build":"dev","event":"run_end","outcome":"clear","stages_cleared":3,"sacrifice_used":false}
+{"ts":"2026-12-05T16:10:00","schema":1,"session_id":"sess_1","run_id":"run_b","stage_id":"","build":"dev","event":"run_start","familiarity":"first"}
+{"ts":"2026-12-05T16:10:30","schema":1,"session_id":"sess_1","run_id":"run_b","stage_id":"stage_2","build":"dev","event":"sacrifice_attempt","self":true,"actor_id":"ally_body","victim_id":"ally_body","victim_dao":"体修","chance":1.0,"success":true}
+{"ts":"2026-12-05T16:10:35","schema":1,"session_id":"sess_1","run_id":"run_b","stage_id":"stage_2","build":"dev","event":"sacrifice_success","rite":"blood","victim_id":"ally_body","victim_dao":"体修","forced":false,"actor_id":"ally_body"}
+{"ts":"2026-12-05T16:11:00","schema":1,"session_id":"sess_1","run_id":"run_b","stage_id":"stage_boss","build":"dev","event":"stage_end","winner":"enemy","round_index":5,"party":[]}
+{"ts":"2026-12-05T16:11:01","schema":1,"session_id":"sess_1","run_id":"run_b","stage_id":"stage_boss","build":"dev","event":"run_end","outcome":"wipe","stages_cleared":2,"sacrifice_used":true}
