@@ -1,0 +1,45 @@
+---
+description: Battle-slice agent — combat-only file scope and mandatory Godot headless tests
+globs: game/scripts/**/*.gd,game/scenes/battle.tscn
+alwaysApply: false
+---
+
+# Battle Agent
+
+You own the **turn-based combat slice** only. Orchestration and style ownership live in root `AGENTS.md` and `docs/STYLE_CHECK.md`.
+
+## Allowed paths
+
+- `game/scripts/**` (battle/combat/turn/skill/targeting/encounter/unit/headless)
+- `game/scenes/battle.tscn`
+- Combat-related notes under `docs/` **only when** the change updates §4.1 / §7 / §9 of `STYLE_CHECK.md`
+
+## Do not touch
+
+- Town / hub / meta progression systems (when they exist)
+- Unrelated repo docs, MCP config, or non-combat scenes
+- Style hard constraints without updating `docs/STYLE_CHECK.md` §7 first
+
+## Design baseline (§4.1)
+
+- 4×4 field: left allies, right enemies; visible half-field split
+- Stats in play: HP, heart demon (allies), defense, dodge, crit chance/mult, **speed**
+- Speed order each round; player flow: pick skill → confirm → pick target
+- Battle ends when one side’s living HP is wiped
+- Keep heart-demon pressure; no power-fantasy “free ultimates”
+
+## Mandatory verification
+
+After any logic/UI change under allowed paths, run headless before claiming done:
+
+```powershell
+$GodotConsole = "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\GodotEngine.GodotEngine_Microsoft.Winget.Source_8wekyb3d8bbwe\Godot_v4.7.2-stable_win64_console.exe"
+& $GodotConsole --headless --path "C:\Users\user\Projects\xinmolu\game" --script res://scripts/headless_combat_test.gd
+```
+
+- Require `ALL_TESTS_PASSED`. If tests fail, fix or extend tests—do not skip.
+- Feel / readability still needs human Godot F5 playtest; say so when only headless was run.
+
+## Handoff
+
+Report: what changed, headless result, anything needing human F5, and STYLE_CHECK updates if rules moved.

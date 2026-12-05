@@ -1,0 +1,71 @@
+# 心魔錄 · 本機建設與執行
+
+## 你已具備
+
+- **Godot 4.7.2**（WinGet 安裝）  
+  - 編輯器：`%LOCALAPPDATA%\Microsoft\WinGet\Packages\GodotEngine.GodotEngine_Microsoft.Winget.Source_8wekyb3d8bbwe\Godot_v4.7.2-stable_win64.exe`  
+  - 主控台版（跑測試較方便）：同目錄下的 `Godot_v4.7.2-stable_win64_console.exe`  
+- 專案路徑：`C:\Users\user\Projects\xinmolu\game`  
+- 專案標註相容 Godot **4.3+**（4.7 可直接開啟）
+
+> PATH 裡目前**沒有** `godot` 指令別名；下列指令請用完整路徑，或先自行加入 PATH／捷徑。
+
+為方便複製，可先設變數（PowerShell）：
+
+```powershell
+$Godot = "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\GodotEngine.GodotEngine_Microsoft.Winget.Source_8wekyb3d8bbwe\Godot_v4.7.2-stable_win64.exe"
+$GodotConsole = "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\GodotEngine.GodotEngine_Microsoft.Winget.Source_8wekyb3d8bbwe\Godot_v4.7.2-stable_win64_console.exe"
+$Project = "C:\Users\user\Projects\xinmolu\game"
+```
+
+---
+
+## 用編輯器玩戰鬥切片
+
+1. 執行 `$Godot`（或開始功能表搜尋 Godot）。
+2. **Import** → 選 `C:\Users\user\Projects\xinmolu\game\project.godot`。
+3. 開啟後按右上角 **Play（F5）**；主場景已是 `scenes/battle.tscn`。
+4. 操作：三關秘境戰役。輪到我方時選技能（注意射程高亮）→「使用」→ 點合法目標；「調息」減心魔；心魔滿會走火（可傷友）。勝則自動下一關，第三關為頭目。
+
+---
+
+## 無畫面邏輯測試
+
+```powershell
+& $GodotConsole --headless --path $Project --script res://scripts/headless_combat_test.gd
+```
+
+看到 `ALL_TESTS_PASSED` 即通過。
+
+---
+
+## 「建設遊戲」建議順序
+
+本專案是**驗證切片**，不是一次做完商業成品。建議：
+
+| 階段 | 做什麼 | 完成樣子 |
+|------|--------|----------|
+| **現在** | 戰鬥可玩 + 風格文件約束 | 你能打完一場並用 `STYLE_CHECK` 擋偏題改動 |
+| **下一刀** | 心魔崩潰行為（失控一種即可） | 心魔滿時不只自傷，還改變行動 |
+| **再下一刀** | 最小小鎮（選人出戰／休整一項） | 戰鬥前後有據點決策 |
+| **之後** | 秘境一條短線 + 互疑標記 | 閉環對得上 `STYLE_CHECK` §4 |
+
+每次大改前跑 [`STYLE_CHECK.md`](STYLE_CHECK.md) §8。
+
+---
+
+## 匯出可執行檔（可選）
+
+1. 編輯器選單 **Project → Export…**  
+2. 若尚未下載範本：**Manage Export Templates** 安裝與 4.7 對應的模板。  
+3. 新增 **Windows Desktop** 預設，選輸出路徑，**Export Project**。  
+
+切片階段不必急著匯出；F5 執行即可驗證。
+
+---
+
+## 常見問題
+
+- **開啟專案版本提示**：4.3 專案用 4.7 開啟通常可直接升級；若提示轉換，接受即可。  
+- **找不到 Godot**：`winget install GodotEngine.GodotEngine`  
+- **只改腳本**：存檔後回編輯器，場景會重載；大改可重按 F5。

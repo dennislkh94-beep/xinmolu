@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">
+  <rect width="128" height="128" fill="#1a1210"/>
+  <rect x="24" y="24" width="80" height="80" fill="#6b2d2d"/>
+  <text x="64" y="76" text-anchor="middle" font-size="36" fill="#d4c4a8" font-family="serif">心</text>
+</svg>

@@ -1,0 +1,1114 @@
+extends Control
+## UI：三關戰役、射程目標、走火崩潰、敵 AI。
+
+enum UiMode {
+	IDLE, PICK_SKILL, PICK_TARGET, PICK_MOVE, RESOLVING,
+	PICK_SACRIFICE_VICTIM, PICK_SACRIFICE_RITE, PICK_SACRIFICE_ENEMY, PICK_BLOOD_PILL_TARGET,
+}
+enum CampaignStatus { PLAYING, CLEARED, FAILED }
+
+var state: BattleState
+var ui_mode: UiMode = UiMode.IDLE
+var selected_attacker: Combatant = null
+var highlighted_skill: SkillData = null
+var confirmed_skill: SkillData = null
+var sacrifice_victim: Combatant = null
+var sacrifice_is_self: bool = true
+var sacrifice_rite: String = ""
+var cell_views: Dictionary = {}
+var _flow_token: int = 0
+
+var campaign: Array[EncounterData] = []
+var stage_index: int = 0
+var campaign_status: CampaignStatus = CampaignStatus.PLAYING
+var _advancing_stage: bool = false
+## id -> snap；另含 "__expedition__" 探險殘響
+var party_carry: Dictionary = {}
+
+@onready var battle_grid: GridContainer = $Margin/VBox/Battlefield
+@onready var log_label: RichTextLabel = $Margin/VBox/Bottom/LogPanel/Log
+@onready var roster_label: RichTextLabel = $Margin/VBox/Bottom/RosterPanel/Roster
+@onready var status_label: Label = $Margin/VBox/Header/StatusLabel
+@onready var hint_label: Label = $Margin/VBox/Header/HintLabel
+@onready var turn_order_label: Label = $Margin/VBox/Header/TurnOrderLabel
+@onready var stage_label: Label = $Margin/VBox/Header/TitleRow/StageLabel
+@onready var reset_button: Button = $Margin/VBox/Header/TitleRow/ResetButton
+@onready var move_button: Button = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions/MoveButton
+@onready var skip_button: Button = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions/SkipButton
+@onready var sacrifice_button: Button = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions/SacrificeButton
+@onready var blood_pill_button: Button = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions/BloodPillButton
+@onready var skill_panel: PanelContainer = $Margin/VBox/SkillPanel
+@onready var skill_unit_label: Label = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft/SkillUnitLabel
+@onready var skill_buttons: HBoxContainer = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft/SkillButtons
+@onready var skill_desc: Label = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillDesc
+@onready var use_skill_button: Button = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft/SkillActions/UseSkillButton
+@onready var cancel_skill_button: Button = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft/SkillActions/CancelSkillButton
+
+
+func _ready() -> void:
+	move_button.pressed.connect(_on_move_pressed)
+	skip_button.pressed.connect(_on_skip_pressed)
+	sacrifice_button.pressed.connect(_on_sacrifice_pressed)
+	blood_pill_button.pressed.connect(_on_blood_pill_pressed)
+	reset_button.pressed.connect(_on_reset_pressed)
+	use_skill_button.pressed.connect(_on_use_skill_pressed)
+	cancel_skill_button.pressed.connect(_on_cancel_skill_pressed)
+	use_skill_button.visible = false
+	_style_skill_panel()
+	_build_grid_cells()
+	_start_campaign()
+
+
+func _style_skill_panel() -> void:
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.12, 0.1, 0.09, 0.95)
+	style.set_border_width_all(1)
+	style.border_color = Color(0.4, 0.32, 0.26)
+	style.set_corner_radius_all(4)
+	skill_panel.add_theme_stylebox_override("panel", style)
+	_style_action_button(move_button, Color(0.22, 0.32, 0.28, 1))
+	_style_action_button(skip_button, Color(0.28, 0.22, 0.32, 1))
+	_style_action_button(sacrifice_button, Color(0.38, 0.16, 0.14, 1))
+	_style_action_button(blood_pill_button, Color(0.24, 0.3, 0.2, 1))
+
+
+func _style_action_button(btn: Button, bg: Color) -> void:
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = bg
+	normal.set_border_width_all(1)
+	normal.border_color = Color(0.55, 0.48, 0.38)
+	normal.set_corner_radius_all(4)
+	normal.content_margin_left = 10
+	normal.content_margin_right = 10
+	normal.content_margin_top = 6
+	normal.content_margin_bottom = 6
+	btn.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate()
+	hover.bg_color = bg.lightened(0.12)
+	btn.add_theme_stylebox_override("hover", hover)
+	var pressed := normal.duplicate()
+	pressed.bg_color = bg.darkened(0.1)
+	btn.add_theme_stylebox_override("pressed", pressed)
+	var disabled := normal.duplicate()
+	disabled.bg_color = Color(0.14, 0.12, 0.11, 1)
+	disabled.border_color = Color(0.3, 0.26, 0.22)
+	btn.add_theme_stylebox_override("disabled", disabled)
+	btn.add_theme_font_size_override("font_size", 14)
+
+
+func _build_grid_cells() -> void:
+	for child in battle_grid.get_children():
+		child.queue_free()
+	cell_views.clear()
+	battle_grid.columns = BattleState.GRID_W
+
+	var unit_script: Script = load("res://scripts/unit_view.gd") as Script
+	# GridContainer 按行填充：先 x 再換 y
+	for y in range(BattleState.GRID_H):
+		for x in range(BattleState.GRID_W):
+			var cell := _make_unit_cell(unit_script)
+			cell.custom_minimum_size = Vector2(110, 72)
+			cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			cell.size_flags_vertical = Control.SIZE_EXPAND_FILL
+			cell.set_meta("grid_pos", Vector2i(x, y))
+			cell.tooltip_text = "格 (%d,%d)" % [x + 1, y + 1]
+			battle_grid.add_child(cell)
+			cell_views[Vector2i(x, y)] = cell
+			cell.unit_clicked.connect(_on_unit_clicked)
+			cell.cell_clicked.connect(_on_cell_clicked)
+
+
+func _make_unit_cell(unit_script: Script) -> Panel:
+	var cell := Panel.new()
+	cell.set_script(unit_script)
+
+	var empty := Label.new()
+	empty.name = "EmptyLabel"
+	empty.text = "·"
+	empty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	empty.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	empty.set_anchors_preset(Control.PRESET_FULL_RECT)
+	empty.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cell.add_child(empty)
+
+	var vbox := VBoxContainer.new()
+	vbox.name = "VBox"
+	vbox.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT, Control.PRESET_MODE_MINSIZE, 4)
+	vbox.add_theme_constant_override("separation", 2)
+	vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cell.add_child(vbox)
+
+	var icon_l := Label.new()
+	icon_l.name = "IconLabel"
+	icon_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	icon_l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	icon_l.custom_minimum_size = Vector2(0, 28)
+	icon_l.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	icon_l.add_theme_font_size_override("font_size", 22)
+	icon_l.add_theme_color_override("font_color", Color(0.9, 0.85, 0.7))
+	icon_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vbox.add_child(icon_l)
+
+	var status_row := HBoxContainer.new()
+	status_row.name = "StatusRow"
+	status_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	status_row.custom_minimum_size = Vector2(0, 14)
+	status_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vbox.add_child(status_row)
+
+	var hp_host := Control.new()
+	hp_host.name = "HpBarHost"
+	hp_host.custom_minimum_size = Vector2(0, 14)
+	hp_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hp_host.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vbox.add_child(hp_host)
+
+	var hp_bg := ColorRect.new()
+	hp_bg.name = "HpBg"
+	hp_bg.color = Color(0.12, 0.16, 0.12, 1)
+	hp_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	hp_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hp_host.add_child(hp_bg)
+
+	var hp_fill := ColorRect.new()
+	hp_fill.name = "HpFill"
+	hp_fill.color = Color(0.28, 0.62, 0.32, 1)
+	hp_fill.set_anchors_preset(Control.PRESET_FULL_RECT)
+	hp_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hp_host.add_child(hp_fill)
+
+	var hp_ticks := Control.new()
+	hp_ticks.name = "HpTicks"
+	hp_ticks.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	hp_ticks.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hp_host.add_child(hp_ticks)
+
+	var hp_value := Label.new()
+	hp_value.name = "HpValue"
+	hp_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hp_value.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	hp_value.add_theme_font_size_override("font_size", 10)
+	hp_value.add_theme_color_override("font_color", Color(0.95, 0.95, 0.9, 1))
+	hp_value.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	hp_value.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hp_host.add_child(hp_value)
+
+	var demon_host := Control.new()
+	demon_host.name = "DemonBarHost"
+	demon_host.custom_minimum_size = Vector2(0, 8)
+	demon_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	demon_host.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vbox.add_child(demon_host)
+
+	var demon_bg := ColorRect.new()
+	demon_bg.name = "DemonBg"
+	demon_bg.color = Color(0.14, 0.1, 0.16, 1)
+	demon_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	demon_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	demon_host.add_child(demon_bg)
+
+	var demon_fill := ColorRect.new()
+	demon_fill.name = "DemonFill"
+	demon_fill.color = Color(0.48, 0.28, 0.62, 1)
+	demon_fill.set_anchors_preset(Control.PRESET_FULL_RECT)
+	demon_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	demon_host.add_child(demon_fill)
+
+	return cell
+
+
+func _start_campaign() -> void:
+	campaign = EncounterData.campaign()
+	stage_index = 0
+	party_carry.clear()
+	campaign_status = CampaignStatus.PLAYING
+	_advancing_stage = false
+	_load_current_stage(42)
+
+
+func _excluded_ally_ids() -> Array:
+	var out: Array = []
+	for key in party_carry.keys():
+		if str(key) == "__expedition__":
+			continue
+		var snap: Variant = party_carry[key]
+		if snap is Dictionary and bool(snap.get("sacrificed", false)):
+			out.append(str(key))
+	return out
+
+
+func _load_current_stage(p_seed: int = 0) -> void:
+	_flow_token += 1
+	if p_seed == 0:
+		p_seed = 40 + stage_index * 17
+	var enc: EncounterData = campaign[stage_index]
+	state = BattleState.make_battle_from_encounter(enc, p_seed, _excluded_ally_ids())
+	_apply_party_carry()
+	_apply_expedition_to_state()
+	_clear_skill_selection()
+	ui_mode = UiMode.IDLE
+	_refresh_all()
+	_drive_phase()
+
+
+func _apply_party_carry() -> void:
+	if party_carry.is_empty():
+		return
+	for c in state.combatants:
+		if not c.is_ally():
+			continue
+		if not party_carry.has(c.id):
+			continue
+		var snap: Dictionary = party_carry[c.id]
+		if bool(snap.get("sacrificed", false)):
+			continue
+		c.max_hp = int(snap.get("max_hp", c.max_hp))
+		c.hp = clampi(int(snap.get("hp", c.hp)), 1, c.max_hp)
+		c.max_heart_demon = int(snap.get("max_heart_demon", c.max_heart_demon))
+		c.heart_demon = clampi(int(snap.get("heart_demon", 0)), 0, c.max_heart_demon)
+		if bool(snap.get("was_dead", false)):
+			c.hp = maxi(1, int(c.max_hp * 0.5))
+			state.append_log("%s 被拖回戰場，僅餘半命。" % c.display_name)
+
+
+func _apply_expedition_to_state() -> void:
+	var exp: Dictionary = party_carry.get("__expedition__", {}) as Dictionary
+	if exp.is_empty():
+		return
+	state.sacrifice_done = bool(exp.get("sacrifice_done", false))
+	state.sacrificed_victim_id = str(exp.get("victim_id", ""))
+	state.sacrificed_rite = str(exp.get("rite", ""))
+	state.sacrificed_dao = str(exp.get("dao", ""))
+	# 体／剑數值已寫進 party_carry 的 max_hp／防／攻等，勿重複套用。
+	# 药修道基每場重掛回流與血餘丹充能。
+	if _expedition_has_mod_id("alchemy_dregs") or int(exp.get("end_turn_hp_regen", 0)) > 0:
+		state.end_turn_hp_regen = int(exp.get(
+			"end_turn_hp_regen", Combatant.ALCHEMY_END_TURN_REGEN
+		))
+		state.blood_pill_charges = int(exp.get("blood_pill_charges_per_battle", 1))
+	if state.sacrifice_done:
+		var name_hint: String = str(exp.get("victim_name", state.sacrificed_victim_id))
+		var rite_hint: String = "血祭" if state.sacrificed_rite == Combatant.RITE_BLOOD else "道基"
+		state.append_log("本趟已獻祭·%s（%s）。缺席者不再歸隊。" % [name_hint, rite_hint])
+
+
+func _expedition_has_mod_id(mod_id: String) -> bool:
+	var exp: Dictionary = party_carry.get("__expedition__", {}) as Dictionary
+	for mod in exp.get("mods", []) as Array:
+		if mod is Dictionary and str(mod.get("id", "")) == mod_id:
+			return true
+	return false
+
+
+func _snapshot_party() -> void:
+	var sacrificed_keep: Dictionary = {}
+	for key in party_carry.keys():
+		if str(key) == "__expedition__":
+			continue
+		var snap: Variant = party_carry[key]
+		if snap is Dictionary and bool(snap.get("sacrificed", false)):
+			sacrificed_keep[str(key)] = snap
+	var exp_keep: Dictionary = party_carry.get("__expedition__", {}) as Dictionary
+	if state != null and state.sacrifice_done:
+		exp_keep = _build_expedition_dict_from_state(exp_keep)
+
+	party_carry.clear()
+	for key in sacrificed_keep.keys():
+		party_carry[key] = sacrificed_keep[key]
+	if not exp_keep.is_empty():
+		party_carry["__expedition__"] = exp_keep
+
+	if state == null:
+		return
+	for c in state.combatants:
+		if not c.is_ally():
+			continue
+		if c.id == state.sacrificed_victim_id:
+			party_carry[c.id] = {
+				"sacrificed": true,
+				"rite": state.sacrificed_rite,
+				"dao": state.sacrificed_dao,
+				"display_name": c.display_name,
+				"stage_index": stage_index,
+			}
+			continue
+		party_carry[c.id] = {
+			"hp": c.hp,
+			"max_hp": c.max_hp,
+			"heart_demon": c.heart_demon,
+			"max_heart_demon": c.max_heart_demon,
+			"was_dead": not c.is_alive(),
+			"sacrificed": false,
+		}
+
+
+func _build_expedition_dict_from_state(prev: Dictionary = {}) -> Dictionary:
+	var mods: Array = prev.get("mods", []) as Array
+	if state.sacrificed_rite == Combatant.RITE_DAO and mods.is_empty():
+		# 若剛在本場獻祭，mods 應已由成功結算寫入 prev；否則保留
+		pass
+	return {
+		"sacrifice_done": state.sacrifice_done,
+		"victim_id": state.sacrificed_victim_id,
+		"victim_name": prev.get("victim_name", state.sacrificed_victim_id),
+		"rite": state.sacrificed_rite,
+		"dao": state.sacrificed_dao,
+		"mods": mods,
+		"end_turn_hp_regen": state.end_turn_hp_regen,
+		"blood_pill_charges_per_battle": 1 if state.end_turn_hp_regen > 0 else 0,
+	}
+
+
+func _record_sacrifice_expedition(victim: Combatant, rite: String, mods: Array) -> void:
+	var victim_name: String = victim.display_name if victim else state.sacrificed_victim_id
+	party_carry[state.sacrificed_victim_id] = {
+		"sacrificed": true,
+		"rite": rite,
+		"dao": state.sacrificed_dao,
+		"display_name": victim_name,
+		"stage_index": stage_index,
+	}
+	party_carry["__expedition__"] = {
+		"sacrifice_done": true,
+		"victim_id": state.sacrificed_victim_id,
+		"victim_name": victim_name,
+		"rite": rite,
+		"dao": state.sacrificed_dao,
+		"mods": mods,
+		"end_turn_hp_regen": state.end_turn_hp_regen,
+		"blood_pill_charges_per_battle": 1 if state.end_turn_hp_regen > 0 else 0,
+	}
+
+
+func _clear_skill_selection() -> void:
+	selected_attacker = null
+	highlighted_skill = null
+	confirmed_skill = null
+	sacrifice_victim = null
+	sacrifice_is_self = true
+	sacrifice_rite = ""
+
+
+func _refresh_all() -> void:
+	_refresh_grid()
+	_refresh_log()
+	_refresh_roster()
+	_refresh_hud()
+	_refresh_skill_panel()
+
+
+func _refresh_grid() -> void:
+	var actor: Combatant = state.current_actor() if state != null and not state.is_ended() else null
+	var move_cells: Dictionary = {}
+	if ui_mode == UiMode.PICK_MOVE and actor != null:
+		for p in state.list_move_cells(actor):
+			move_cells[p] = true
+	var frontier_x: int = state.ally_max_x if state != null else BattleState.ALLY_MAX_X
+
+	for pos in cell_views.keys():
+		var cell = cell_views[pos]
+		var c: Combatant = state.get_at(pos.x, pos.y) if state != null else null
+		if c != null and c.is_alive():
+			cell.bind(c)
+		else:
+			cell.clear_unit()
+			if c != null and not c.is_alive():
+				cell.get_node("EmptyLabel").text = "✗"
+				cell.get_node("EmptyLabel").visible = true
+
+		var is_sel: bool = selected_attacker != null and c == selected_attacker
+		cell.set_selected(is_sel)
+		cell.set_current_actor(actor != null and c == actor)
+		cell.set_frontier_edge(pos.x == frontier_x)
+
+		var can_target: bool = false
+		if ui_mode == UiMode.PICK_TARGET and confirmed_skill != null and selected_attacker != null and c != null:
+			can_target = Targeting.can_target(confirmed_skill, selected_attacker, c)
+		elif ui_mode == UiMode.PICK_SACRIFICE_VICTIM and c != null and c.is_alive() and c.is_ally():
+			can_target = true
+		elif ui_mode == UiMode.PICK_SACRIFICE_ENEMY and c != null and c.is_alive() and not c.is_ally():
+			can_target = true
+		elif ui_mode == UiMode.PICK_BLOOD_PILL_TARGET and c != null and c.is_alive() and c.is_ally():
+			can_target = true
+		cell.set_targetable(can_target)
+		cell.set_move_dest(move_cells.has(pos))
+
+
+func _refresh_log() -> void:
+	log_label.clear()
+	if state == null:
+		return
+	var start: int = maxi(0, state.log_lines.size() - 16)
+	for i in range(start, state.log_lines.size()):
+		log_label.append_text(state.log_lines[i] + "\n")
+
+
+func _refresh_roster() -> void:
+	roster_label.clear()
+	if state == null:
+		return
+	roster_label.append_text("[color=#c9b896]名冊／數值[/color]\n")
+	var actor: Combatant = state.current_actor() if not state.is_ended() else null
+	var focus: Combatant = selected_attacker if selected_attacker != null else actor
+	for c in state.combatants:
+		if not c.is_ally():
+			continue
+		if not c.is_alive() and c.id != state.sacrificed_victim_id:
+			roster_label.append_text("[color=#666]%s · 戰死[/color]\n" % c.display_name)
+			continue
+		if c.id == state.sacrificed_victim_id:
+			roster_label.append_text("[color=#884444]%s · 已獻祭[/color]\n" % c.display_name)
+			continue
+		if not c.is_alive():
+			continue
+		var mark: String = "▶ " if c == focus else "· "
+		var color: String = "#e0d0a0" if c == focus else "#b0a890"
+		roster_label.append_text("[color=%s]%s%s·%s[/color]\n" % [
+			color, mark, c.display_name, c.dao_path,
+		])
+		roster_label.append_text("  HP %d/%d  心魔 %d/%d\n" % [
+			c.hp, c.max_hp, c.heart_demon, c.max_heart_demon,
+		])
+		roster_label.append_text("  攻%d 防%d 速%d 閃%d%% 會%d%%\n" % [
+			c.attack_power, c.defense, c.speed,
+			int(round(c.dodge_chance * 100.0)),
+			int(round(c.crit_chance * 100.0)),
+		])
+	roster_label.append_text("\n[color=#a88888]敵方[/color]\n")
+	for c in state.combatants:
+		if c.is_ally() or not c.is_alive():
+			continue
+		roster_label.append_text("· %s  HP%d/%d  攻%d 防%d 速%d 會%d%%\n" % [
+			c.display_name, c.hp, c.max_hp, c.attack_power, c.defense, c.speed,
+			int(round(c.crit_chance * 100.0)),
+		])
+	roster_label.append_text("\n界線：我方≤欄%d｜敵≥欄%d" % [
+		state.ally_max_x + 1, state.enemy_min_x + 1,
+	])
+
+
+func _refresh_hud() -> void:
+	stage_label.text = "關卡 %d/%d · %s" % [
+		stage_index + 1, campaign.size(), state.encounter_title if state else "",
+	]
+
+	if campaign_status == CampaignStatus.CLEARED:
+		status_label.text = "秘境清空 · 偽丹使已滅"
+		hint_label.text = "三關皆破。可重置戰役再戰。"
+		turn_order_label.text = "速度序：（戰役結束）"
+		_set_action_buttons(false, false, false)
+		return
+
+	if state.is_ended():
+		ui_mode = UiMode.IDLE
+		match state.winner:
+			"ally":
+				status_label.text = "本關勝利 · 第 %d 回合" % state.round_index
+				if stage_index >= campaign.size() - 1:
+					hint_label.text = "頭目已斬。戰役結束。"
+				else:
+					hint_label.text = "即將進入下一關…"
+			"enemy":
+				status_label.text = "本關敗北 · 第 %d 回合" % state.round_index
+				hint_label.text = "秘境失手。可重置戰役。"
+				campaign_status = CampaignStatus.FAILED
+			_:
+				status_label.text = "結束 · 第 %d 回合" % state.round_index
+				hint_label.text = "戰鬥結束。"
+		turn_order_label.text = "速度序：（結束）"
+		_set_action_buttons(false, false, false)
+		return
+
+	var remaining: String = state.turn_order.remaining_label()
+	turn_order_label.text = "速度序：%s" % state.turn_order.order_label()
+	turn_order_label.tooltip_text = ("剩餘：%s" % remaining) if remaining != "" else turn_order_label.text
+
+	var actor: Combatant = state.current_actor()
+	if actor == null:
+		status_label.text = "第 %d 回合 · %s" % [state.round_index, BattlePhase.label(state.phase())]
+		hint_label.text = "回合銜接中"
+		_set_action_buttons(false, false, false)
+		return
+
+	var side: String = "我方" if actor.is_ally() else "敵方"
+	var demon_warn: String = ""
+	if actor.is_ally() and actor.is_heart_demon_full():
+		demon_warn = " · 將走火"
+	status_label.text = "第 %d 回合 · %s（%s 速%d）%s" % [
+		state.round_index, actor.display_name, side, actor.speed, demon_warn,
+	]
+
+	match ui_mode:
+		UiMode.PICK_SKILL:
+			hint_label.text = "選技能，或右側移動／調息／獻祭"
+			_set_action_buttons(true, true, true)
+		UiMode.PICK_TARGET:
+			var target_hint: String = "敵方" if confirmed_skill != null and confirmed_skill.is_enemy_target() else "我方"
+			hint_label.text = "「%s」——直接點合法%s" % [
+				confirmed_skill.skill_name if confirmed_skill else "技能", target_hint,
+			]
+			_set_action_buttons(false, true, false)
+		UiMode.PICK_MOVE:
+			hint_label.text = "點亮格移動一格（前後改欄心魔+%d）" % Combatant.MOVE_COLUMN_HEART_DEMON
+			_set_action_buttons(true, true, false)
+		UiMode.PICK_SACRIFICE_VICTIM:
+			hint_label.text = "點自身＝自願必成；點隊友＝強逼（可能失敗）"
+			_set_action_buttons(false, false, true)
+		UiMode.PICK_SACRIFICE_RITE:
+			hint_label.text = "選擇儀軌：血祭（爆發）或道基（探險團輔）"
+			_set_action_buttons(false, false, false)
+		UiMode.PICK_SACRIFICE_ENEMY:
+			hint_label.text = "血祭——點敵方目標（無視射程）"
+			_set_action_buttons(false, false, false)
+		UiMode.PICK_BLOOD_PILL_TARGET:
+			hint_label.text = "血餘丹——點我方治療目標"
+			_set_action_buttons(false, false, false)
+		UiMode.RESOLVING:
+			hint_label.text = "結算中"
+			_set_action_buttons(false, false, false)
+		_:
+			if actor.is_ally():
+				hint_label.text = "選技能，或右側移動／調息／獻祭"
+				_set_action_buttons(true, true, true)
+			else:
+				hint_label.text = "敵方行動中"
+				_set_action_buttons(false, false, false)
+
+
+func _set_action_buttons(can_move: bool, can_breathe: bool, can_sacrifice: bool) -> void:
+	move_button.disabled = not can_move
+	skip_button.disabled = not can_breathe
+	var sac_ok: bool = (
+		can_sacrifice
+		and state != null
+		and not state.sacrifice_done
+		and state.can_start_sacrifice(state.current_actor())
+	)
+	sacrifice_button.disabled = not sac_ok
+	blood_pill_button.disabled = state == null or state.blood_pill_charges <= 0 or not can_breathe
+	if state != null and state.blood_pill_charges > 0:
+		blood_pill_button.text = "血餘丹×%d" % state.blood_pill_charges
+	else:
+		blood_pill_button.text = "血餘丹"
+
+
+func _refresh_skill_panel() -> void:
+	for child in skill_buttons.get_children():
+		child.queue_free()
+
+	skill_panel.visible = true
+
+	var actor: Combatant = null
+	if state != null and not state.is_ended():
+		actor = state.current_actor()
+
+	if ui_mode == UiMode.PICK_SACRIFICE_RITE and sacrifice_victim != null:
+		skill_unit_label.text = "獻祭儀軌 · %s" % sacrifice_victim.display_name
+		var blood_btn := Button.new()
+		blood_btn.text = "血祭"
+		blood_btn.custom_minimum_size = Vector2(100, 32)
+		blood_btn.pressed.connect(_on_rite_chosen.bind(Combatant.RITE_BLOOD))
+		skill_buttons.add_child(blood_btn)
+		var dao_btn := Button.new()
+		dao_btn.text = "道基"
+		dao_btn.custom_minimum_size = Vector2(100, 32)
+		dao_btn.pressed.connect(_on_rite_chosen.bind(Combatant.RITE_DAO))
+		skill_buttons.add_child(dao_btn)
+		skill_desc.text = "%s\n%s" % [
+			state.describe_rite(sacrifice_victim, Combatant.RITE_BLOOD),
+			state.describe_rite(sacrifice_victim, Combatant.RITE_DAO),
+		]
+		use_skill_button.disabled = true
+		cancel_skill_button.disabled = false
+		return
+
+	var interactive: bool = (
+		actor != null
+		and actor.is_ally()
+		and state.phase() == BattlePhase.Phase.PLAYER_TURN
+		and ui_mode in [
+			UiMode.IDLE, UiMode.PICK_SKILL, UiMode.PICK_TARGET, UiMode.PICK_MOVE,
+			UiMode.PICK_SACRIFICE_VICTIM, UiMode.PICK_SACRIFICE_ENEMY, UiMode.PICK_BLOOD_PILL_TARGET,
+		]
+	)
+
+	if interactive:
+		var show_for: Combatant = selected_attacker if selected_attacker != null else actor
+		skill_unit_label.text = "%s 的技能" % show_for.display_name
+		for skill in show_for.skills:
+			var btn := Button.new()
+			btn.text = skill.skill_name
+			btn.custom_minimum_size = Vector2(120, 32)
+			btn.clip_text = true
+			btn.pressed.connect(_on_skill_highlight.bind(show_for, skill))
+			if highlighted_skill != null and highlighted_skill.skill_id == skill.skill_id:
+				btn.modulate = Color(1.2, 1.1, 0.85)
+			if confirmed_skill != null and confirmed_skill.skill_id == skill.skill_id:
+				btn.modulate = Color(1.35, 1.2, 0.75)
+			if ui_mode != UiMode.PICK_SKILL and ui_mode != UiMode.IDLE and ui_mode != UiMode.PICK_TARGET:
+				btn.disabled = true
+			skill_buttons.add_child(btn)
+
+		if ui_mode == UiMode.PICK_MOVE:
+			skill_desc.text = "移動中：點相鄰亮格。前後改欄心魔+%d。" % Combatant.MOVE_COLUMN_HEART_DEMON
+		elif ui_mode == UiMode.PICK_SACRIFICE_VICTIM:
+			skill_desc.text = "點自身自願獻祭（必成，隊友心魔+8）；點隊友強逼（機率失敗）。每趟秘境僅一次。"
+		elif ui_mode == UiMode.PICK_SACRIFICE_ENEMY:
+			skill_desc.text = state.describe_rite(sacrifice_victim, Combatant.RITE_BLOOD)
+		elif ui_mode == UiMode.PICK_BLOOD_PILL_TARGET:
+			skill_desc.text = "殘藥代償：血餘丹治療我方 %d。本場剩餘 %d。" % [
+				Combatant.ALCHEMY_BLOOD_PILL_HEAL, state.blood_pill_charges,
+			]
+		elif highlighted_skill != null:
+			skill_desc.text = highlighted_skill.get_full_description()
+		elif confirmed_skill != null:
+			skill_desc.text = confirmed_skill.get_full_description()
+		else:
+			skill_desc.text = "點技能後直接點目標。移動／調息／獻祭在右側。"
+
+		use_skill_button.visible = false
+		use_skill_button.disabled = true
+		cancel_skill_button.disabled = false
+	else:
+		skill_unit_label.text = "技能"
+		skill_desc.text = "等待行動…"
+		use_skill_button.visible = false
+		use_skill_button.disabled = true
+		cancel_skill_button.disabled = true
+
+
+func _drive_phase() -> void:
+	if state == null:
+		return
+	if state.is_ended():
+		_refresh_all()
+		_on_battle_finished()
+		return
+
+	match state.phase():
+		BattlePhase.Phase.PLAYER_TURN:
+			await _run_player_turn_entry()
+		BattlePhase.Phase.ENEMY_TURN:
+			ui_mode = UiMode.RESOLVING
+			_refresh_all()
+			_run_enemy_turn()
+		_:
+			_refresh_all()
+
+
+func _run_player_turn_entry() -> void:
+	var token: int = _flow_token
+	var actor: Combatant = state.current_actor()
+	selected_attacker = actor
+	highlighted_skill = null
+	confirmed_skill = null
+	# 心魔滿：走火（可傷友），本動結束
+	if actor != null and actor.is_heart_demon_full():
+		ui_mode = UiMode.RESOLVING
+		_refresh_all()
+		await get_tree().create_timer(0.35).timeout
+		if token != _flow_token or state == null or state.is_ended():
+			_refresh_all()
+			return
+		state.try_collapse_act(actor)
+		if state.is_ended():
+			_refresh_all()
+			_on_battle_finished()
+			return
+		state.finish_actor_turn()
+		_refresh_all()
+		await get_tree().create_timer(0.2).timeout
+		if token != _flow_token:
+			return
+		_drive_phase()
+		return
+	ui_mode = UiMode.PICK_SKILL
+	_refresh_all()
+
+
+func _run_enemy_turn() -> void:
+	var token: int = _flow_token
+	await get_tree().create_timer(0.4).timeout
+	if token != _flow_token or state == null or state.is_ended():
+		_refresh_all()
+		return
+	if state.phase() != BattlePhase.Phase.ENEMY_TURN:
+		return
+	state.enemy_ai_act()
+	if state.is_ended():
+		_refresh_all()
+		_on_battle_finished()
+		return
+	state.finish_actor_turn()
+	_refresh_all()
+	await get_tree().create_timer(0.2).timeout
+	if token != _flow_token:
+		return
+	_drive_phase()
+
+
+func _on_battle_finished() -> void:
+	if state == null or not state.is_ended():
+		return
+	if _advancing_stage:
+		return
+	if state.winner != "ally":
+		campaign_status = CampaignStatus.FAILED
+		_refresh_hud()
+		return
+	_snapshot_party()
+	if stage_index >= campaign.size() - 1:
+		campaign_status = CampaignStatus.CLEARED
+		state.append_log("—— 秘境三關已破，偽丹使隕落 ——")
+		_refresh_all()
+		return
+	_advancing_stage = true
+	var token: int = _flow_token
+	await get_tree().create_timer(1.0).timeout
+	if token != _flow_token:
+		_advancing_stage = false
+		return
+	stage_index += 1
+	_advancing_stage = false
+	_load_current_stage()
+
+
+func _on_cell_clicked(pos: Vector2i, _combatant: Combatant) -> void:
+	if state.is_ended() or ui_mode != UiMode.PICK_MOVE:
+		return
+	if state.phase() != BattlePhase.Phase.PLAYER_TURN:
+		return
+	var actor: Combatant = state.current_actor()
+	if actor == null or not actor.is_ally():
+		return
+	if pos.x < 0:
+		return
+	if not state.can_move_to(actor, pos.x, pos.y):
+		state.append_log("無法移至 (%d,%d)（需相鄰空格，且不越本方半場）。" % [pos.x, pos.y])
+		_refresh_log()
+		return
+	_resolve_player_move(actor, pos.x, pos.y)
+
+
+func _on_unit_clicked(combatant: Combatant) -> void:
+	if state.is_ended() or ui_mode == UiMode.RESOLVING:
+		return
+	if state.phase() != BattlePhase.Phase.PLAYER_TURN:
+		return
+
+	var actor: Combatant = state.current_actor()
+	if actor == null:
+		return
+
+	if ui_mode == UiMode.PICK_MOVE:
+		return
+
+	if ui_mode == UiMode.PICK_SACRIFICE_VICTIM:
+		_on_sacrifice_victim_picked(actor, combatant)
+		return
+
+	if ui_mode == UiMode.PICK_SACRIFICE_ENEMY:
+		if combatant.is_ally() or not combatant.is_alive():
+			state.append_log("血祭需點選敵方。")
+			_refresh_log()
+			return
+		_resolve_sacrifice(combatant)
+		return
+
+	if ui_mode == UiMode.PICK_BLOOD_PILL_TARGET:
+		if not combatant.is_ally() or not combatant.is_alive():
+			state.append_log("血餘丹需點選我方。")
+			_refresh_log()
+			return
+		_resolve_blood_pill(actor, combatant)
+		return
+
+	if ui_mode == UiMode.PICK_TARGET and confirmed_skill != null and selected_attacker != null:
+		if not Targeting.can_target(confirmed_skill, selected_attacker, combatant):
+			var reason: String = Targeting.deny_reason(confirmed_skill, selected_attacker, combatant)
+			state.append_log("無法選此目標：%s" % reason)
+			_refresh_log()
+			return
+		_resolve_player_action(combatant)
+		return
+
+	if combatant.is_ally():
+		if combatant != actor:
+			state.append_log("尚未輪到該單位（速度序）。")
+			_refresh_log()
+			return
+		selected_attacker = combatant
+		highlighted_skill = null
+		confirmed_skill = null
+		ui_mode = UiMode.PICK_SKILL
+		state.append_log("選定：%s —— 技能／移動／調息／獻祭。" % combatant.display_name)
+		_refresh_all()
+		return
+
+
+func _on_skill_highlight(unit: Combatant, skill: SkillData) -> void:
+	if state.is_ended() or ui_mode == UiMode.RESOLVING:
+		return
+	var actor: Combatant = state.current_actor()
+	if actor == null or unit != actor:
+		return
+	selected_attacker = unit
+	highlighted_skill = skill
+	sacrifice_victim = null
+	sacrifice_rite = ""
+	confirmed_skill = skill
+	var valids: Array[Combatant] = Targeting.valid_targets(state, actor, confirmed_skill)
+	if valids.is_empty():
+		confirmed_skill = null
+		ui_mode = UiMode.PICK_SKILL
+		state.append_log("「%s」目前沒有合法目標（檢查射程／站位）。" % skill.skill_name)
+		_refresh_all()
+		return
+	ui_mode = UiMode.PICK_TARGET
+	state.append_log("選定「%s」——直接點合法目標（%d）。" % [skill.skill_name, valids.size()])
+	_refresh_all()
+
+
+func _on_use_skill_pressed() -> void:
+	# 保留相容：改為與點技能相同，直接進入選目標
+	if highlighted_skill == null:
+		return
+	var actor: Combatant = state.current_actor()
+	if actor == null:
+		return
+	_on_skill_highlight(actor, highlighted_skill)
+
+
+func _on_cancel_skill_pressed() -> void:
+	if state.is_ended() or ui_mode == UiMode.RESOLVING:
+		return
+	if ui_mode == UiMode.PICK_TARGET:
+		confirmed_skill = null
+		ui_mode = UiMode.PICK_SKILL
+		state.append_log("取消目標選擇，回到技能。")
+	elif ui_mode == UiMode.PICK_MOVE:
+		ui_mode = UiMode.PICK_SKILL
+		state.append_log("取消移動。")
+	elif ui_mode in [
+		UiMode.PICK_SACRIFICE_VICTIM, UiMode.PICK_SACRIFICE_RITE,
+		UiMode.PICK_SACRIFICE_ENEMY, UiMode.PICK_BLOOD_PILL_TARGET,
+	]:
+		sacrifice_victim = null
+		sacrifice_rite = ""
+		ui_mode = UiMode.PICK_SKILL
+		state.append_log("取消獻祭／血餘丹。")
+	else:
+		highlighted_skill = null
+		confirmed_skill = null
+		ui_mode = UiMode.PICK_SKILL
+		state.append_log("取消技能選擇。")
+	_refresh_all()
+
+
+func _resolve_player_action(target: Combatant) -> void:
+	if selected_attacker == null or confirmed_skill == null:
+		return
+	ui_mode = UiMode.RESOLVING
+	_refresh_hud()
+	state.perform_skill(selected_attacker, target, confirmed_skill)
+	_clear_skill_selection()
+	if state.is_ended():
+		_refresh_all()
+		_on_battle_finished()
+		return
+	state.finish_actor_turn()
+	_refresh_all()
+	_drive_phase()
+
+
+func _resolve_player_move(actor: Combatant, to_x: int, to_y: int) -> void:
+	ui_mode = UiMode.RESOLVING
+	_refresh_hud()
+	state.perform_move(actor, to_x, to_y)
+	_clear_skill_selection()
+	if state.is_ended():
+		_refresh_all()
+		_on_battle_finished()
+		return
+	state.finish_actor_turn()
+	_refresh_all()
+	_drive_phase()
+
+
+func _on_move_pressed() -> void:
+	if state.is_ended() or ui_mode == UiMode.RESOLVING:
+		return
+	if state.phase() != BattlePhase.Phase.PLAYER_TURN:
+		return
+	var actor: Combatant = state.current_actor()
+	if actor == null or not actor.is_ally():
+		return
+	if ui_mode == UiMode.PICK_MOVE:
+		ui_mode = UiMode.PICK_SKILL
+		state.append_log("取消移動。")
+		_refresh_all()
+		return
+	var cells: Array[Vector2i] = state.list_move_cells(actor)
+	if cells.is_empty():
+		state.append_log("%s 四周無路可移。" % actor.display_name)
+		_refresh_log()
+		return
+	highlighted_skill = null
+	confirmed_skill = null
+	selected_attacker = actor
+	ui_mode = UiMode.PICK_MOVE
+	state.append_log("%s 準備移動——點相鄰亮格（前後改欄心魔+%d）。" % [
+		actor.display_name, Combatant.MOVE_COLUMN_HEART_DEMON,
+	])
+	_refresh_all()
+
+
+func _on_skip_pressed() -> void:
+	if state.is_ended() or ui_mode == UiMode.RESOLVING:
+		return
+	if state.phase() != BattlePhase.Phase.PLAYER_TURN:
+		return
+	var actor: Combatant = state.current_actor()
+	if actor == null or not actor.is_ally():
+		return
+	ui_mode = UiMode.RESOLVING
+	state.perform_breathe(actor)
+	_clear_skill_selection()
+	state.finish_actor_turn()
+	_refresh_all()
+	_drive_phase()
+
+
+func _on_sacrifice_pressed() -> void:
+	if state.is_ended() or ui_mode == UiMode.RESOLVING:
+		return
+	if state.phase() != BattlePhase.Phase.PLAYER_TURN:
+		return
+	var actor: Combatant = state.current_actor()
+	if actor == null or not actor.is_ally():
+		return
+	if not state.can_start_sacrifice(actor):
+		state.append_log("無法獻祭（本趟已用過，或無人可牲）。")
+		_refresh_log()
+		return
+	if ui_mode == UiMode.PICK_SACRIFICE_VICTIM:
+		ui_mode = UiMode.PICK_SKILL
+		state.append_log("取消獻祭。")
+		_refresh_all()
+		return
+	highlighted_skill = null
+	confirmed_skill = null
+	sacrifice_victim = null
+	sacrifice_rite = ""
+	selected_attacker = actor
+	ui_mode = UiMode.PICK_SACRIFICE_VICTIM
+	state.append_log("%s 起念獻祭——點自身或隊友。" % actor.display_name)
+	_refresh_all()
+
+
+func _on_sacrifice_victim_picked(actor: Combatant, victim: Combatant) -> void:
+	if victim == null or not victim.is_alive() or not victim.is_ally():
+		return
+	sacrifice_is_self = victim == actor
+	if sacrifice_is_self:
+		sacrifice_victim = victim
+		ui_mode = UiMode.PICK_SACRIFICE_RITE
+		state.append_log("自願獻祭：%s——選擇血祭或道基。" % victim.display_name)
+		_refresh_all()
+		return
+
+	# 強逼：先擲骰
+	var roll: Dictionary = state.roll_force_sacrifice(actor, victim)
+	state.append_log(str(roll.get("log", "")))
+	if not bool(roll.get("ok", false)):
+		ui_mode = UiMode.RESOLVING
+		state.perform_force_sacrifice_fail(actor, victim)
+		_clear_skill_selection()
+		if state.is_ended():
+			_refresh_all()
+			_on_battle_finished()
+			return
+		state.finish_actor_turn()
+		_refresh_all()
+		_drive_phase()
+		return
+
+	sacrifice_victim = victim
+	ui_mode = UiMode.PICK_SACRIFICE_RITE
+	state.append_log("強逼成功：以 %s 為牲——選擇儀軌。" % victim.display_name)
+	_refresh_all()
+
+
+func _on_rite_chosen(rite: String) -> void:
+	if sacrifice_victim == null:
+		return
+	sacrifice_rite = rite
+	if rite == Combatant.RITE_BLOOD and state.blood_rite_needs_enemy_target(sacrifice_victim):
+		ui_mode = UiMode.PICK_SACRIFICE_ENEMY
+		state.append_log("血祭已選——點敵方承受一擊。")
+		_refresh_all()
+		return
+	_resolve_sacrifice(null)
+
+
+func _resolve_sacrifice(enemy_target: Combatant) -> void:
+	var actor: Combatant = state.current_actor()
+	if actor == null or sacrifice_victim == null or sacrifice_rite == "":
+		return
+	ui_mode = UiMode.RESOLVING
+	_refresh_hud()
+	var result: Dictionary = state.perform_sacrifice_success(
+		actor, sacrifice_victim, sacrifice_rite, enemy_target, sacrifice_is_self
+	)
+	if bool(result.get("ok", false)):
+		_record_sacrifice_expedition(
+			sacrifice_victim, sacrifice_rite, result.get("mods", []) as Array
+		)
+	_clear_skill_selection()
+	if state.is_ended():
+		_refresh_all()
+		_on_battle_finished()
+		return
+	state.finish_actor_turn()
+	_refresh_all()
+	_drive_phase()
+
+
+func _on_blood_pill_pressed() -> void:
+	if state.is_ended() or ui_mode == UiMode.RESOLVING:
+		return
+	if state.phase() != BattlePhase.Phase.PLAYER_TURN:
+		return
+	var actor: Combatant = state.current_actor()
+	if actor == null or not actor.is_ally():
+		return
+	if state.blood_pill_charges <= 0:
+		state.append_log("本場血餘丹已盡。")
+		_refresh_log()
+		return
+	if ui_mode == UiMode.PICK_BLOOD_PILL_TARGET:
+		ui_mode = UiMode.PICK_SKILL
+		state.append_log("取消血餘丹。")
+		_refresh_all()
+		return
+	highlighted_skill = null
+	confirmed_skill = null
+	selected_attacker = actor
+	ui_mode = UiMode.PICK_BLOOD_PILL_TARGET
+	state.append_log("準備使用血餘丹——點我方目標。")
+	_refresh_all()
+
+
+func _resolve_blood_pill(actor: Combatant, target: Combatant) -> void:
+	ui_mode = UiMode.RESOLVING
+	_refresh_hud()
+	state.use_blood_pill(actor, target)
+	_clear_skill_selection()
+	state.finish_actor_turn()
+	_refresh_all()
+	_drive_phase()
+
+
+func _on_reset_pressed() -> void:
+	_start_campaign()
+
