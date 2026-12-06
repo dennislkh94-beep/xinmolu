@@ -75,6 +75,8 @@ python tools/analyze_playtest.py tools/sample_playtest_events.jsonl
 
 每次大改前跑 [`STYLE_CHECK.md`](STYLE_CHECK.md) §8。
 
+**調參**：技能／獻祭／心魔／戰死懲罰等，統一看 [`COMBAT_MATH.md`](COMBAT_MATH.md) §0 調參地圖（改表內常數＋對應 `combatant.gd`／`battle_state.gd`／`encounter_data.gd`）。
+
 ---
 
 ## 匯出可執行檔（可選）

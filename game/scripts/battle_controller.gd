@@ -1,5 +1,5 @@
 extends Control
-## UI：三關戰役、射程目標、走火崩潰、敵 AI。
+## UI：三關戰役、射程目標、入魔抽取、敵 AI。
 
 enum UiMode {
 	IDLE, PICK_SKILL, PICK_TARGET, PICK_MOVE, RESOLVING,
@@ -39,6 +39,7 @@ var party_carry: Dictionary = {}
 @onready var inspect_stats: RichTextLabel = $Margin/VBox/Bottom/InspectPanel/InspectMargin/InspectVBox/InspectStats
 @onready var inspect_skills: VBoxContainer = $Margin/VBox/Bottom/InspectPanel/InspectMargin/InspectVBox/InspectSkills
 @onready var status_label: Label = $Margin/VBox/Header/StatusLabel
+@onready var avg_demon_label: Label = $Margin/VBox/Header/AvgDemonLabel
 @onready var hint_label: Label = $Margin/VBox/Header/HintLabel
 @onready var turn_order_label: Label = $Margin/VBox/Header/TurnOrderLabel
 @onready var stage_label: Label = $Margin/VBox/Header/TitleRow/StageLabel
@@ -386,9 +387,14 @@ func _apply_party_carry() -> void:
 		c.hp = clampi(int(snap.get("hp", c.hp)), 1, c.max_hp)
 		c.max_heart_demon = int(snap.get("max_heart_demon", c.max_heart_demon))
 		c.heart_demon = clampi(int(snap.get("heart_demon", 0)), 0, c.max_heart_demon)
+		c.possessed = bool(snap.get("possessed", false))
+		c.try_enter_possession()
+		c.try_clear_possession_by_threshold()
 		if bool(snap.get("was_dead", false)):
-			c.hp = maxi(1, int(c.max_hp * 0.5))
-			state.append_log("%s 被拖回戰場，僅餘半命。" % c.display_name)
+			c.apply_death_return_penalties()
+			state.append_log(
+				"%s 被拖回戰場——殘軀（約二成血），攻防敏受創，心魔難安。" % c.display_name
+			)
 
 
 func _apply_expedition_to_state() -> void:
@@ -457,6 +463,7 @@ func _snapshot_party() -> void:
 			"max_hp": c.max_hp,
 			"heart_demon": c.heart_demon,
 			"max_heart_demon": c.max_heart_demon,
+			"possessed": c.possessed,
 			"was_dead": not c.is_alive(),
 			"sacrificed": false,
 		}
@@ -562,6 +569,116 @@ func _refresh_log() -> void:
 	var start: int = maxi(0, state.log_lines.size() - 16)
 	for i in range(start, state.log_lines.size()):
 		log_label.append_text(_colorize_log_line(state.log_lines[i]) + "\n")
+	_refresh_avg_demon()
+
+
+func _refresh_avg_demon() -> void:
+	if avg_demon_label == null:
+		return
+	if state == null:
+		avg_demon_label.text = "隊重心魔 平均 —"
+		return
+	var living: Array[Combatant] = state.living(Combatant.CombatSide.ALLY)
+	if living.is_empty():
+		avg_demon_label.text = "隊重心魔 平均 —"
+		return
+	var sum: int = 0
+	var possessed_n: int = 0
+	for c in living:
+		sum += c.heart_demon
+		if c.possessed:
+			possessed_n += 1
+	var avg: int = int(round(float(sum) / float(living.size())))
+	if possessed_n > 0:
+		avg_demon_label.text = "隊重心魔 平均 %d（%d人入魔）" % [avg, possessed_n]
+	else:
+		avg_demon_label.text = "隊重心魔 平均 %d" % avg
+
+
+func _cell_for(combatant: Combatant) -> Node:
+	if combatant == null:
+		return null
+	return cell_views.get(Vector2i(combatant.grid_x, combatant.grid_y))
+
+
+func _show_skill_float(caster: Combatant, target: Combatant, result: Dictionary) -> void:
+	if result.is_empty():
+		return
+	var cell: Node = _cell_for(target)
+	if cell == null or not cell.has_method("show_float_text"):
+		cell = _cell_for(caster)
+	if cell == null or not cell.has_method("show_float_text"):
+		return
+	var lines: Array = []
+	var cname: String = caster.display_name if caster else "?"
+	var tname: String = target.display_name if target else "?"
+	if bool(result.get("windup", false)):
+		lines.append({"text": "%s 蓄力" % cname, "color": Color(0.9, 0.7, 0.35)})
+		cell.call("show_float_text", lines, false)
+		return
+	lines.append({"text": "%s→%s" % [cname, tname], "color": Color(0.85, 0.8, 0.7)})
+	if bool(result.get("dodged", false)):
+		lines.append({"text": "閃", "color": Color(0.7, 0.85, 1.0)})
+		cell.call("show_float_text", lines, false)
+		return
+	var healed: int = int(result.get("healed", 0))
+	var healed_total: int = int(result.get("healed_total", 0))
+	if healed > 0 or healed_total > 0:
+		lines.append({
+			"text": "+%d" % maxi(healed, healed_total),
+			"color": Color(0.45, 0.85, 0.55),
+		})
+	var dmg: int = int(result.get("damage_dealt", 0))
+	var is_crit: bool = bool(result.get("crit", false))
+	if dmg > 0:
+		var dmg_col: Color = Color(1.0, 0.55, 0.25) if is_crit else Color(0.95, 0.92, 0.88)
+		var dmg_txt: String = "%d" % dmg
+		if is_crit:
+			dmg_txt = "會心 %d" % dmg
+		lines.append({"text": dmg_txt, "color": dmg_col})
+	# 敵方無心魔槽：打敵不顯示心魔飄字；僅當目標自身有心魔（我方）才顯示
+	if target != null and target.uses_heart_demon():
+		var crit_demon: int = int(result.get("crit_heart_demon", 0))
+		if crit_demon > 0:
+			lines.append({"text": "心魔+%d" % crit_demon, "color": Color(0.85, 0.35, 0.75)})
+		var demon_gain: int = int(result.get("heart_demon_gained", 0))
+		# 友方互打／治療相關才在此格顯示；攻擊敵方的自增心魔不飄在敵格
+		if demon_gain > 0 and caster != null and caster == target:
+			lines.append({"text": "心魔+%d" % demon_gain, "color": Color(0.75, 0.4, 0.85)})
+	var counter: int = int(result.get("countershock_damage", 0))
+	if counter > 0:
+		lines.append({"text": "反震%d" % counter, "color": Color(0.85, 0.7, 0.3)})
+	if lines.size() > 1:
+		cell.call("show_float_text", lines, is_crit)
+
+
+func _show_breathe_float(actor: Combatant, result: Dictionary) -> void:
+	var cell: Node = _cell_for(actor)
+	if cell == null or not cell.has_method("show_float_text"):
+		return
+	var relieved: int = int(result.get("relieved", 0))
+	var lines: Array = [
+		{"text": "心魔−%d" % relieved, "color": Color(0.45, 0.85, 0.6)},
+		{"text": "守勢", "color": Color(0.5, 0.7, 0.9)},
+	]
+	cell.call("show_float_text", lines, false)
+
+
+func _flush_pending_float() -> void:
+	if state == null or state.pending_float.is_empty():
+		return
+	var uid: String = str(state.pending_float.get("unit_id", ""))
+	var unit: Combatant = state.get_by_id(uid)
+	var cell: Node = _cell_for(unit)
+	var dmg: int = int(state.pending_float.get("damage", 0))
+	var kind: String = str(state.pending_float.get("kind", "poison"))
+	state.pending_float = {}
+	if cell == null or not cell.has_method("show_float_text") or dmg <= 0:
+		return
+	var label: String = "毒%d" % dmg if kind == "poison" else "傷%d" % dmg
+	cell.call("show_float_text", [
+		{"text": label, "color": Color(0.45, 0.75, 0.35) if kind == "poison" else Color(0.9, 0.55, 0.4)},
+	], false)
 
 
 func _colorize_log_line(line: String) -> String:
@@ -710,8 +827,12 @@ func _refresh_hud() -> void:
 
 	var side: String = "我方" if actor.is_ally() else "敵方"
 	var demon_warn: String = ""
-	if actor.is_ally() and actor.is_heart_demon_full():
-		demon_warn = " · 將走火"
+	if actor.is_ally() and actor.possessed:
+		demon_warn = " · 入魔"
+		if actor.turn_affliction != "" and actor.turn_affliction != Combatant.AFFLICTION_NONE:
+			demon_warn += "·%s" % actor.turn_affliction
+	elif actor.is_ally() and actor.heart_demon >= int(Combatant.POSSESSION_THRESHOLD * 0.85):
+		demon_warn = " · 將入魔"
 	status_label.text = "第 %d 回合 · %s（%s 速%d）%s" % [
 		state.round_index, actor.display_name, side, actor.speed, demon_warn,
 	]
@@ -872,58 +993,78 @@ func _drive_phase() -> void:
 
 func _run_player_turn_entry() -> void:
 	var token: int = _flow_token
+	_flush_pending_float()
 	var actor: Combatant = state.current_actor()
 	selected_attacker = actor
 	highlighted_skill = null
 	confirmed_skill = null
-	# 心魔滿：走火（可傷友），本動結束
-	if actor != null and actor.is_heart_demon_full():
+	# 入魔：回合開始抽取澄明／無效果／五態
+	if actor != null and actor.uses_heart_demon():
+		actor.try_enter_possession()
+	if actor != null and actor.possessed:
 		ui_mode = UiMode.RESOLVING
 		_refresh_all()
 		await get_tree().create_timer(0.35).timeout
 		if token != _flow_token or state == null or state.is_ended():
 			_refresh_all()
 			return
-		var collapse_r: Dictionary = state.try_collapse_act(actor)
-		if bool(collapse_r.get("collapsed", false)):
-			var tid: String = str(collapse_r.get("defender_id", ""))
-			var hit_ally: bool = false
-			var t: Combatant = null
-			for c in state.combatants:
-				if c.id == tid:
-					t = c
-					break
-			if t != null:
-				hit_ally = t.is_ally()
-			PlaytestTelemetry.emit_event("collapse", {
-				"actor_id": actor.id,
-				"target_id": tid,
-				"hit_ally": hit_ally,
-			})
-		if state.is_ended():
+		var roll: Dictionary = state.roll_possession_turn(actor)
+		PlaytestTelemetry.emit_event("possession_roll", {
+			"actor_id": actor.id,
+			"affliction": str(roll.get("affliction", "")),
+			"forced_end": bool(roll.get("forced_end", false)),
+		})
+		if bool(roll.get("forced_end", false)):
+			var atk: Variant = roll.get("attack", {})
+			if atk is Dictionary and not (atk as Dictionary).is_empty():
+				var tid: String = str((atk as Dictionary).get("defender_id", ""))
+				var hit_ally: bool = false
+				for c in state.combatants:
+					if c.id == tid:
+						hit_ally = c.is_ally()
+						break
+				PlaytestTelemetry.emit_event("collapse", {
+					"actor_id": actor.id,
+					"target_id": tid,
+					"hit_ally": hit_ally,
+					"affliction": str(roll.get("affliction", "")),
+				})
+			if state.is_ended():
+				_refresh_all()
+				_on_battle_finished()
+				return
+			state.finish_actor_turn()
 			_refresh_all()
-			_on_battle_finished()
+			await get_tree().create_timer(0.2).timeout
+			if token != _flow_token:
+				return
+			_drive_phase()
 			return
-		state.finish_actor_turn()
+		# 澄明／無效果／狂煞／偽仙／同墮：仍可由玩家行動
 		_refresh_all()
-		await get_tree().create_timer(0.2).timeout
-		if token != _flow_token:
-			return
-		_drive_phase()
-		return
 	ui_mode = UiMode.PICK_SKILL
 	_refresh_all()
 
 
 func _run_enemy_turn() -> void:
 	var token: int = _flow_token
+	_flush_pending_float()
 	await get_tree().create_timer(0.4).timeout
 	if token != _flow_token or state == null or state.is_ended():
 		_refresh_all()
 		return
 	if state.phase() != BattlePhase.Phase.ENEMY_TURN:
 		return
-	state.enemy_ai_act()
+	var enemy: Combatant = state.current_actor()
+	var enemy_r: Dictionary = state.enemy_ai_act()
+	if enemy != null and not enemy_r.is_empty():
+		var tid: String = str(enemy_r.get("defender_id", ""))
+		var tgt: Combatant = state.get_by_id(tid) if tid != "" else null
+		if tgt == null and enemy_r.has("hits"):
+			var hits: Array = enemy_r.get("hits", []) as Array
+			if not hits.is_empty() and hits[0] is Dictionary:
+				tgt = state.get_by_id(str((hits[0] as Dictionary).get("defender_id", "")))
+		_show_skill_float(enemy, tgt if tgt else enemy, enemy_r)
 	if state.is_ended():
 		_refresh_all()
 		_on_battle_finished()
@@ -1042,7 +1183,10 @@ func _on_unit_clicked(combatant: Combatant) -> void:
 
 
 func _sacrifice_victim_desc(actor: Combatant) -> String:
-	var base: String = "點自身＝自願（必定成功）；點隊友＝強逼（有失敗風險）。懸停可看成功率。"
+	var base: String = "點自身＝英勇自願（必成；隊友心魔%s～+%s）；點隊友＝強逼。懸停可看成功率。" % [
+		str(Combatant.SACRIFICE_SELF_WITNESS_DEMON_MIN),
+		str(Combatant.SACRIFICE_SELF_WITNESS_DEMON_MAX),
+	]
 	if hovered_sacrifice_unit == null or actor == null:
 		return base
 	if not hovered_sacrifice_unit.is_alive() or not hovered_sacrifice_unit.is_ally():
@@ -1149,7 +1293,8 @@ func _resolve_player_action(target: Combatant) -> void:
 		"target_id": target.id,
 		"target_side": "ally" if target.is_ally() else "enemy",
 	})
-	state.perform_skill(selected_attacker, target, confirmed_skill)
+	var skill_r: Dictionary = state.perform_skill(selected_attacker, target, confirmed_skill)
+	_show_skill_float(selected_attacker, target, skill_r)
 	_clear_skill_selection()
 	if state.is_ended():
 		_refresh_all()
@@ -1223,6 +1368,7 @@ func _on_skip_pressed() -> void:
 		return
 	ui_mode = UiMode.RESOLVING
 	var breathe_r: Dictionary = state.perform_breathe(actor)
+	_show_breathe_float(actor, breathe_r)
 	PlaytestTelemetry.emit_event("action_breathe", {
 		"actor_id": actor.id,
 		"relieved": int(breathe_r.get("relieved", 0)),

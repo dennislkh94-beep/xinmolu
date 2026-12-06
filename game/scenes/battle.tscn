@@ -37,7 +37,7 @@ layout_mode = 2
 theme_override_constants/separation = 6
 
 [node name="Header" type="VBoxContainer" parent="Margin/VBox"]
-custom_minimum_size = Vector2(0, 90)
+custom_minimum_size = Vector2(0, 108)
 layout_mode = 2
 size_flags_vertical = 0
 theme_override_constants/separation = 2
@@ -80,6 +80,15 @@ size_flags_vertical = 0
 theme_override_colors/font_color = Color(0.78, 0.72, 0.62, 1)
 theme_override_font_sizes/font_size = 14
 text = "第 1 回合"
+vertical_alignment = 1
+
+[node name="AvgDemonLabel" type="Label" parent="Margin/VBox/Header"]
+custom_minimum_size = Vector2(0, 18)
+layout_mode = 2
+size_flags_vertical = 0
+theme_override_colors/font_color = Color(0.7, 0.55, 0.72, 1)
+theme_override_font_sizes/font_size = 12
+text = "隊重心魔 平均 —"
 vertical_alignment = 1
 
 [node name="HintLabel" type="Label" parent="Margin/VBox/Header"]
@@ -214,7 +223,7 @@ text = "移動（一格）"
 [node name="SkipButton" type="Button" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions"]
 custom_minimum_size = Vector2(152, 26)
 layout_mode = 2
-text = "調息（減心魔）"
+text = "調息（壓魔＋守勢）"
 
 [node name="SacrificeButton" type="Button" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions"]
 custom_minimum_size = Vector2(152, 26)

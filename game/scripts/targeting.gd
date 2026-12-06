@@ -39,6 +39,9 @@ static func can_target(skill: SkillData, caster: Combatant, target: Combatant) -
 		return false
 	if skill.is_ally_target() and target.side != caster.side:
 		return false
+	if skill.target_type == SkillData.TargetType.ENEMY_ROW:
+		if target.grid_y != caster.grid_y:
+			return false
 	if not range_ok(skill, caster, target):
 		return false
 	if not row_ok(skill, caster, target):
@@ -79,6 +82,16 @@ static func column_allies(state: BattleState, ally: Combatant) -> Array[Combatan
 		return out
 	for c in state.living(ally.side):
 		if c.grid_x == ally.grid_x:
+			out.append(c)
+	return out
+
+
+static func row_opponents(state: BattleState, caster: Combatant) -> Array[Combatant]:
+	var out: Array[Combatant] = []
+	if caster == null:
+		return out
+	for c in state.living(opposing_side(caster)):
+		if c.grid_y == caster.grid_y:
 			out.append(c)
 	return out
 

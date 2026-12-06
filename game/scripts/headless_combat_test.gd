@@ -12,10 +12,13 @@ func _init() -> void:
 	failures += _test_dodge_and_damage()
 	failures += _test_enemy_no_heart_demon()
 	failures += _test_breathe_reduces_demon()
+	failures += _test_death_return_penalties()
 	failures += _test_move_adjacent_and_column_demon()
 	failures += _test_heal_skill()
 	failures += _test_range_melee_vs_backline()
 	failures += _test_collapse_can_hit_ally()
+	failures += _test_possession_clarity_and_threshold()
+	failures += _test_possession_roll_chances_sum()
 	failures += _test_battle_end_when_side_wiped()
 	failures += _test_campaign_has_three_stages()
 	failures += _test_speed_initiative_order()
@@ -83,7 +86,10 @@ func _test_dodge_and_damage() -> int:
 	})
 	var skill := SkillData.make_attack("t", "試擊", "測試", 1.0)
 	var r: Dictionary = CombatMath.resolve_attack(rng, atk, def, skill)
-	var dmg_ok: bool = int(r["damage_dealt"]) == 20 and atk.heart_demon == 2
+	var dmg_ok: bool = (
+		int(r["damage_dealt"]) == 20
+		and atk.heart_demon == Combatant.ATTACK_HEART_DEMON_GAIN
+	)
 	def.dodge_chance = 1.0
 	def.hp = 100
 	var r2: Dictionary = CombatMath.resolve_attack(rng, atk, def, skill)
@@ -102,11 +108,34 @@ func _test_breathe_reduces_demon() -> int:
 		"max_hp": 50, "heart_demon": 10, "max_heart_demon": 20,
 	})
 	var relieved: int = a.breathe()
-	var ok_normal: bool = relieved == Combatant.BREATHE_HEART_DEMON_RELIEF and a.heart_demon == 6
+	var expect_hp_demon: int = 10 - Combatant.BREATHE_HEART_DEMON_RELIEF
+	var ok_normal: bool = (
+		relieved == Combatant.BREATHE_HEART_DEMON_RELIEF
+		and a.heart_demon == expect_hp_demon
+	)
 	a.heart_demon = 20
 	var r2: int = a.breathe()
 	var ok_full: bool = r2 == Combatant.BREATHE_WHEN_FULL_RELIEF
 	return _expect(ok_normal and ok_full, "breathe_reduces_demon")
+
+
+func _test_death_return_penalties() -> int:
+	var c := Combatant.new("a", "我", Combatant.CombatSide.ALLY, 0, 0, {
+		"max_hp": 100, "attack_power": 20, "defense": 8,
+		"dodge_chance": 0.2, "crit_chance": 0.2, "speed": 14,
+		"heart_demon": 0, "max_heart_demon": 100,
+	})
+	c.hp = 0
+	c.apply_death_return_penalties()
+	var ok_hp: bool = c.hp == int(floor(100.0 * Combatant.DEATH_RETURN_HP_RATIO))
+	var ok_atk: bool = c.attack_power == int(round(20.0 * Combatant.DEATH_RETURN_ATK_MULT))
+	var ok_def: bool = c.defense == maxi(0, 8 + Combatant.DEATH_RETURN_DEF_DELTA)
+	var ok_spd: bool = c.speed == maxi(1, 14 + Combatant.DEATH_RETURN_SPEED_DELTA)
+	var ok_demon: bool = c.heart_demon == Combatant.DEATH_RETURN_HEART_DEMON
+	return _expect(
+		ok_hp and ok_atk and ok_def and ok_spd and ok_demon,
+		"death_return_penalties"
+	)
 
 
 func _test_move_adjacent_and_column_demon() -> int:
@@ -161,11 +190,12 @@ func _test_collapse_can_hit_ally() -> int:
 	var a := Combatant.new("a", "狂", Combatant.CombatSide.ALLY, 0, 0, {
 		"max_hp": 80, "attack_power": 30, "defense": 0,
 		"dodge_chance": 0.0, "crit_chance": 0.0,
-		"heart_demon": 20, "max_heart_demon": 20, "speed": 20,
+		"heart_demon": 100, "max_heart_demon": 100, "speed": 20,
 		"skills": [SkillData.make_attack("hit", "打", "打", 1.0, 1, 3)],
 	})
 	var b := Combatant.new("b", "友", Combatant.CombatSide.ALLY, 1, 0, {
 		"max_hp": 80, "attack_power": 10, "defense": 0, "speed": 5,
+		"max_heart_demon": 100,
 	})
 	var e := Combatant.new("e", "敵", Combatant.CombatSide.ENEMY, 2, 0, {
 		"max_hp": 200, "attack_power": 1, "defense": 0, "speed": 1,
@@ -174,15 +204,33 @@ func _test_collapse_can_hit_ally() -> int:
 	state.add_combatant(b)
 	state.add_combatant(e)
 	state.begin_battle()
-	# 強制當前為 a
 	while state.current_actor() != null and state.current_actor().id != "a" and not state.is_ended():
 		state.finish_actor_turn()
 	var before_b: int = b.hp
 	var before_e: int = e.hp
 	var r: Dictionary = state.try_collapse_act(a)
 	var hit_someone: bool = (b.hp < before_b) or (e.hp < before_e)
-	var relieved: bool = a.heart_demon < 20
-	return _expect(not r.is_empty() and hit_someone and relieved, "collapse_can_hit_ally")
+	return _expect(not r.is_empty() and hit_someone and a.possessed, "collapse_can_hit_ally")
+
+
+func _test_possession_clarity_and_threshold() -> int:
+	var c := Combatant.new("a", "我", Combatant.CombatSide.ALLY, 0, 0, {
+		"max_hp": 50, "heart_demon": 100, "max_heart_demon": 100,
+	})
+	c.try_enter_possession()
+	var ok_enter: bool = c.possessed
+	c.apply_clarity_dao_heart()
+	var ok_clarity: bool = (not c.possessed) and c.heart_demon == Combatant.POSSESSION_CLARITY_SET_TO
+	c.heart_demon = 100
+	c.try_enter_possession()
+	c.reduce_heart_demon(80)
+	var ok_thresh: bool = (not c.possessed) and c.heart_demon == 20
+	return _expect(ok_enter and ok_clarity and ok_thresh, "possession_clarity_threshold")
+
+
+func _test_possession_roll_chances_sum() -> int:
+	var s: float = Combatant.POSSESSION_ROLL_NONE + Combatant.POSSESSION_ROLL_CLARITY
+	return _expect(is_equal_approx(s, 0.40), "possession_roll_chance_sum")
 
 
 func _test_battle_end_when_side_wiped() -> int:
@@ -238,7 +286,12 @@ func _test_sacrifice_self_blood_and_once() -> int:
 	var expected_dmg: int = maxi(1, expected_raw - 5)
 	var ok_dmg: bool = bool(r["ok"]) and enemy.hp == before_hp - expected_dmg
 	var ok_dead: bool = not body.is_alive() and state.sacrifice_done
-	var ok_spike: bool = sword.heart_demon == 4 + Combatant.SACRIFICE_SELF_DEMON_SPIKE
+	var spike_delta: int = int(r.get("spike", 999))
+	var ok_spike: bool = (
+		spike_delta >= Combatant.SACRIFICE_SELF_WITNESS_DEMON_MIN
+		and spike_delta <= Combatant.SACRIFICE_SELF_WITNESS_DEMON_MAX
+		and sword.heart_demon == clampi(4 + spike_delta, 0, sword.max_heart_demon)
+	)
 	var r2: Dictionary = state.perform_sacrifice_success(
 		sword, sword, Combatant.RITE_DAO, null, true
 	)
@@ -472,13 +525,15 @@ func _test_party_skill_kits() -> int:
 	var ok: bool = (
 		sw.skills.size() == 3
 		and String(sw.skills[1].skill_id) == "ask_blade"
-		and sw.skills[1].self_heart_demon == 4
+		and sw.skills[1].self_heart_demon == 6
 		and sw.skills[2].is_self_cast()
 		and sw.skills[2].apply_focus_turns == 3
-		and bd.skills.size() == 2
+		and bd.skills.size() == 3
 		and bd.skills[0].apply_vulnerable_turns == 2
 		and bd.skills[1].apply_taunt_turns == 2
 		and bd.skills[1].apply_fortify_turns == 2
+		and bd.skills[2].apply_break_turns == 2
+		and bd.skills[2].apply_countershock_stacks == 1
 		and al.skills.size() == 3
 		and al.skills[0].heal_heart_demon == 3
 		and al.skills[1].target_type == SkillData.TargetType.ALLY_COLUMN

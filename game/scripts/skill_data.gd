@@ -4,6 +4,7 @@ extends Resource
 
 enum TargetType {
 	ENEMY_SINGLE,
+	ENEMY_ROW,
 	ALLY_SINGLE,
 	ALLY_COLUMN,
 	SELF,
@@ -42,6 +43,13 @@ enum RowRule {
 @export var fortify_defense: int = 0
 @export var apply_focus_turns: int = 0
 @export var apply_poison_stacks: int = 0
+@export var apply_break_turns: int = 0
+@export var apply_countershock_stacks: int = 0
+## 使用時先蓄力，下回合才結算。
+@export var requires_windup: bool = false
+## 結算後施加脫力（跳過下一次行動）。
+@export var exhaust_after: bool = false
+@export var exhaust_turns: int = 1
 
 
 static func make_attack(
@@ -94,7 +102,10 @@ func needs_target() -> bool:
 
 
 func is_enemy_target() -> bool:
-	return target_type == TargetType.ENEMY_SINGLE
+	return (
+		target_type == TargetType.ENEMY_SINGLE
+		or target_type == TargetType.ENEMY_ROW
+	)
 
 
 func is_ally_target() -> bool:
@@ -122,6 +133,8 @@ func get_full_description(caster: Combatant = null) -> String:
 	match target_type:
 		TargetType.ENEMY_SINGLE:
 			target_label = "敵方單體"
+		TargetType.ENEMY_ROW:
+			target_label = "敵方同排全體"
 		TargetType.ALLY_SINGLE:
 			target_label = "我方單體（含自己）"
 		TargetType.ALLY_COLUMN:
@@ -156,6 +169,14 @@ func get_full_description(caster: Combatant = null) -> String:
 		extras.append("集氣%d回" % apply_focus_turns)
 	if apply_poison_stacks > 0:
 		extras.append("上毒+%d層" % apply_poison_stacks)
+	if apply_break_turns > 0:
+		extras.append("破勢%d回" % apply_break_turns)
+	if apply_countershock_stacks > 0:
+		extras.append("反震×%d" % apply_countershock_stacks)
+	if requires_windup:
+		extras.append("需蓄力1回")
+	if exhaust_after:
+		extras.append("之後脫力%d回" % maxi(1, exhaust_turns))
 	var extra_line: String = ("\n附加：" + "、".join(extras)) if not extras.is_empty() else ""
 	var row_line: String = ""
 	match row_rule:

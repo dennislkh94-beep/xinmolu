@@ -2,7 +2,7 @@ class_name CombatMath
 extends RefCounted
 ## 攻擊／治療／狀態結算。調參見 docs/COMBAT_MATH.md。
 
-const ASSUMED_DEFENSE_FOR_MIN: int = 8
+const ASSUMED_DEFENSE_FOR_MIN: int = 2
 
 
 static func roll_hit(rng: RandomNumberGenerator, defender: Combatant) -> bool:
@@ -113,14 +113,18 @@ static func resolve_heal(caster: Combatant, target: Combatant, skill: SkillData)
 	if not caster.is_alive() or not target.is_alive():
 		result["log"] = "%s 無法施術（單位已陣亡）。" % caster.display_name
 		return result
+	if target.turn_affliction == Combatant.AFFLICTION_FALSE_IMMORTAL:
+		result["log"] = "%s 使出「%s」——%s 陷於偽仙自矜，拒受續命。" % [
+			caster.display_name, result["skill_name"], target.display_name,
+		]
+		return result
 	var healed: int = target.heal(amount)
 	result["healed"] = healed
 	var demon_txt: String = ""
 	if skill != null and skill.heal_heart_demon > 0 and target.uses_heart_demon():
 		var relieved: int = target.reduce_heart_demon(skill.heal_heart_demon)
 		demon_txt = "，心魔−%d" % relieved
-	# 施術仍可能逼出心魔（我方）；若技能已處理心魔則仍 +1 壓力可略——保持 +1
-	caster.add_heart_demon(1)
+	caster.add_heart_demon(2)
 	result["log"] = "%s 使出「%s」為 %s 續 %d 點氣血（HP %d/%d）%s" % [
 		caster.display_name,
 		result["skill_name"],
@@ -188,6 +192,13 @@ static func resolve_attack(
 	result["damage_dealt"] = dealt
 	result["defender_hp_after"] = defender.hp
 
+	var counter_dealt: int = 0
+	if defender.has_status(Combatant.STATUS_COUNTERSHOCK) and attacker.is_alive():
+		var reflect: int = maxi(1, int(round(float(defender.attack_power) * Combatant.COUNTERSHOCK_ATK_MULT)))
+		counter_dealt = attacker.apply_damage(reflect)
+		defender._remove_status(Combatant.STATUS_COUNTERSHOCK)
+		result["countershock_damage"] = counter_dealt
+
 	var status_bits: PackedStringArray = PackedStringArray()
 	if sd != null:
 		if sd.apply_vulnerable_turns > 0:
@@ -200,11 +211,21 @@ static func resolve_attack(
 				Combatant.STATUS_POISON, 99, sd.apply_poison_stacks
 			)
 			status_bits.append("毒+%d" % sd.apply_poison_stacks)
+		if sd.apply_break_turns > 0:
+			defender.add_or_refresh_status(
+				Combatant.STATUS_BREAK, sd.apply_break_turns
+			)
+			status_bits.append("破勢")
+		if sd.apply_countershock_stacks > 0:
+			attacker.add_or_refresh_status(
+				Combatant.STATUS_COUNTERSHOCK, 99, sd.apply_countershock_stacks
+			)
+			status_bits.append("反震")
 
 	var demon_gain: int = 0
 	if attacker.uses_heart_demon():
-		attacker.add_heart_demon(2)
-		demon_gain = 2
+		attacker.add_heart_demon(Combatant.ATTACK_HEART_DEMON_GAIN)
+		demon_gain = Combatant.ATTACK_HEART_DEMON_GAIN
 		if sd != null and sd.self_heart_demon > 0:
 			attacker.add_heart_demon(sd.self_heart_demon)
 			demon_gain += sd.self_heart_demon
@@ -232,11 +253,14 @@ static func resolve_attack(
 		]
 	var status_tag: String = ("；" + "、".join(status_bits)) if not status_bits.is_empty() else ""
 	var self_demon_tag: String = ""
-	if demon_gain > 2:
+	if demon_gain > Combatant.ATTACK_HEART_DEMON_GAIN:
 		self_demon_tag = "；自身心魔+%d" % demon_gain
 	elif demon_gain > 0:
 		self_demon_tag = ""
-	result["log"] = "%s 使出「%s」攻擊 %s %s造成 %d 傷害（剩餘 HP %d）%s%s%s%s" % [
+	var counter_tag: String = ""
+	if counter_dealt > 0:
+		counter_tag = "；反震 %d" % counter_dealt
+	result["log"] = "%s 使出「%s」攻擊 %s %s造成 %d 傷害（剩餘 HP %d）%s%s%s%s%s" % [
 		attacker.display_name,
 		skill_name,
 		defender.display_name,
@@ -247,5 +271,7 @@ static func resolve_attack(
 		crit_demon_tag,
 		status_tag,
 		self_demon_tag,
+		counter_tag,
 	]
+	result["attacker_hp_after"] = attacker.hp
 	return result

@@ -10,16 +10,53 @@ const DAO_SWORD := "剑修"
 const DAO_ALCHEMY := "药修"
 const DAO_NONE := ""
 
-const BREATHE_HEART_DEMON_RELIEF: int = 4
-const BREATHE_WHEN_FULL_RELIEF: int = 2
+## 調息減心魔（滿條時減量較少）。
+const BREATHE_HEART_DEMON_RELIEF: int = 10
+const BREATHE_WHEN_FULL_RELIEF: int = 6
+const BREATHE_FORTIFY_TURNS: int = 1
+const BREATHE_FORTIFY_DEFENSE: int = 2
+## （舊走火回落；入魔規則下噬心不再自動大幅回落。）
 const COLLAPSE_RELIEF: int = 8
 ## 前後移動（改欄）時心魔增量。
-const MOVE_COLUMN_HEART_DEMON: int = 2
+const MOVE_COLUMN_HEART_DEMON: int = 4
+## 普攻命中心魔增量。
+const ATTACK_HEART_DEMON_GAIN: int = 5
+
+## —— 入魔（心魔≥100）——
+const POSSESSION_THRESHOLD: int = 100
+const POSSESSION_CLEAR_RATIO: float = 0.20
+const POSSESSION_CLARITY_SET_TO: int = 20
+const POSSESSION_ROLL_NONE: float = 0.30
+const POSSESSION_ROLL_CLARITY: float = 0.10
+## 其餘 0.60 抽五態之一
+const AFFLICTION_NONE := "none"
+const AFFLICTION_CLARITY := "clarity"
+const AFFLICTION_DEVOUR := "噬心"
+const AFFLICTION_RAGE := "狂煞"
+const AFFLICTION_COWARD := "怯竅"
+const AFFLICTION_FALSE_IMMORTAL := "偽仙自矜"
+const AFFLICTION_DRAG := "同墮牽引"
+const RAGE_OUTGOING_BONUS: float = 0.30
+const RAGE_INCOMING_BONUS: float = 0.20
+const DRAG_ALLY_HEART_DEMON: int = 4
+
+## 戰死拖回下一場：低血＋重大減益（僅該場，見 apply_death_return_penalties）。
+const DEATH_RETURN_HP_RATIO: float = 0.2
+const DEATH_RETURN_ATK_MULT: float = 0.65
+const DEATH_RETURN_DEF_DELTA: int = -1
+const DEATH_RETURN_SPEED_DELTA: int = -5
+const DEATH_RETURN_DODGE_MULT: float = 0.5
+const DEATH_RETURN_CRIT_MULT: float = 0.5
+const DEATH_RETURN_HEART_DEMON: int = 60
 
 ## —— 獻祭常數（見 docs/STYLE_CHECK.md）——
 const RITE_BLOOD := "blood"
 const RITE_DAO := "dao"
-const SACRIFICE_SELF_DEMON_SPIKE: int = 8
+## 自願獻祭：隊友心魔變動區間（可為負＝受鼓舞減輕）；每人獨立擲一次。
+const SACRIFICE_SELF_WITNESS_DEMON_MIN: int = -4
+const SACRIFICE_SELF_WITNESS_DEMON_MAX: int = 2
+## （舊常數別名；測試／文件過渡用，實際自願改走區間。）
+const SACRIFICE_SELF_DEMON_SPIKE: int = 0
 const SACRIFICE_FORCE_OK_DEMON_SPIKE: int = 6
 const SACRIFICE_FORCE_FAIL_ACTOR_DEMON: int = 8
 const SACRIFICE_FORCE_FAIL_VICTIM_DEMON: int = 4
@@ -29,11 +66,11 @@ const SACRIFICE_FORCE_VICTIM_WEIGHT: float = 0.20
 const SACRIFICE_FORCE_ALCHEMY_PENALTY: float = 0.10
 const SACRIFICE_FORCE_CHANCE_MIN: float = 0.15
 const SACRIFICE_FORCE_CHANCE_MAX: float = 0.85
-const ALCHEMY_END_TURN_REGEN: int = 8
-const ALCHEMY_BLOOD_PILL_HEAL: int = 36
-const ALCHEMY_BLOOD_BURST_HEAL: int = 14
+const ALCHEMY_END_TURN_REGEN: int = 2
+const ALCHEMY_BLOOD_PILL_HEAL: int = 9
+const ALCHEMY_BLOOD_BURST_HEAL: int = 4
 ## 敵方暴擊時，受傷我方心魔增量。
-const ENEMY_CRIT_HEART_DEMON: int = 3
+const ENEMY_CRIT_HEART_DEMON: int = 6
 ## 前線前推時全員心魔減量。
 const FRONTIER_PUSH_HEART_RELIEF: int = 3
 
@@ -43,9 +80,15 @@ const STATUS_TAUNT := "taunt"
 const STATUS_FORTIFY := "fortify"
 const STATUS_FOCUS := "focus"
 const STATUS_POISON := "poison"
+const STATUS_BREAK := "break"
+const STATUS_COUNTERSHOCK := "countershock"
+const STATUS_WINDUP := "windup"
+const STATUS_EXHAUST := "exhaust"
 const VULNERABLE_DAMAGE_BONUS: float = 0.25
 const FOCUS_DAMAGE_BONUS: float = 0.35
-const POISON_DAMAGE_PER_STACK: int = 4
+const BREAK_OUTGOING_PENALTY: float = 0.25
+const COUNTERSHOCK_ATK_MULT: float = 0.4
+const POISON_DAMAGE_PER_STACK: int = 1
 const TAUNT_AI_WEIGHT_MULT: float = 5.0
 
 var id: String = ""
@@ -55,14 +98,22 @@ var grid_x: int = 0
 var grid_y: int = 0
 ## 专职道基（体修／剑修／药修）；敌人可为空。
 var dao_path: String = DAO_NONE
-## 敵 AI 檔："" | "boss_heart_mark"
+## 敵 AI 檔："" | "boss_heart_mark" | "elite_windup"
 var ai_profile: String = ""
+## 精英標記（名稱前綴／UI）。
+var is_elite: bool = false
+## 蓄力待發：{skill_id, target_id}；空則無。
+var windup_pending: Dictionary = {}
 
 var max_hp: int = 100
 var hp: int = 100
-## 心魔：仅我方使用；敌人暂无槽。
+## 心魔：仅我方使用；敌人暂无槽。上限預設 100；≥100 入魔。
 var heart_demon: int = 0
-var max_heart_demon: int = 20
+var max_heart_demon: int = 100
+## 是否處於入魔負面狀態（非單回合抽取）。
+var possessed: bool = false
+## 本回合入魔抽取結果（回合結束清空）。
+var turn_affliction: String = ""
 var attack_power: int = 20
 var defense: int = 5
 var dodge_chance: float = 0.1
@@ -97,6 +148,10 @@ func _init(
 		dao_path = str(stats["dao_path"])
 	if stats.has("ai_profile"):
 		ai_profile = str(stats["ai_profile"])
+	if stats.has("is_elite"):
+		is_elite = bool(stats["is_elite"])
+	elif ai_profile.begins_with("elite"):
+		is_elite = true
 	if stats.has("heart_demon"):
 		heart_demon = int(stats["heart_demon"])
 	if stats.has("max_heart_demon"):
@@ -134,6 +189,10 @@ func is_heart_demon_full() -> bool:
 	return uses_heart_demon() and heart_demon >= max_heart_demon
 
 
+func possession_clear_threshold() -> int:
+	return int(ceil(float(maxi(max_heart_demon, 1)) * POSSESSION_CLEAR_RATIO))
+
+
 func is_alive() -> bool:
 	return hp > 0
 
@@ -153,6 +212,8 @@ func apply_damage(amount: int) -> int:
 
 
 func heal(amount: int) -> int:
+	if turn_affliction == AFFLICTION_FALSE_IMMORTAL:
+		return 0
 	var before: int = hp
 	hp = mini(max_hp, hp + maxi(0, amount))
 	return hp - before
@@ -162,6 +223,7 @@ func add_heart_demon(amount: int) -> void:
 	if not uses_heart_demon():
 		return
 	heart_demon = clampi(heart_demon + amount, 0, max_heart_demon)
+	try_enter_possession()
 
 
 func reduce_heart_demon(amount: int) -> int:
@@ -169,6 +231,7 @@ func reduce_heart_demon(amount: int) -> int:
 		return 0
 	var before: int = heart_demon
 	heart_demon = clampi(heart_demon - maxi(0, amount), 0, max_heart_demon)
+	try_clear_possession_by_threshold()
 	return before - heart_demon
 
 
@@ -178,9 +241,59 @@ func breathe() -> int:
 	return reduce_heart_demon(amount)
 
 
-## 走火後心魔回落。
+## 舊走火回落 API（保留給測試／相容）。
 func apply_collapse_relief() -> int:
 	return reduce_heart_demon(COLLAPSE_RELIEF)
+
+
+func try_enter_possession() -> bool:
+	if not uses_heart_demon() or possessed:
+		return false
+	if heart_demon >= POSSESSION_THRESHOLD:
+		possessed = true
+		return true
+	return false
+
+
+## 心魔降至上限的 20%（預設 ≤20）時解除入魔。
+func try_clear_possession_by_threshold() -> bool:
+	if not possessed:
+		return false
+	if heart_demon <= possession_clear_threshold():
+		possessed = false
+		turn_affliction = ""
+		return true
+	return false
+
+
+func apply_clarity_dao_heart() -> void:
+	heart_demon = mini(POSSESSION_CLARITY_SET_TO, max_heart_demon)
+	possessed = false
+	turn_affliction = ""
+
+
+func clear_turn_affliction() -> void:
+	turn_affliction = ""
+
+
+func has_turn_affliction(id: String) -> bool:
+	return turn_affliction == id
+
+
+## 戰死後下一場上場：約二成血＋攻防敏會心大減、心魔偏高。
+func apply_death_return_penalties() -> void:
+	hp = maxi(1, int(floor(float(max_hp) * DEATH_RETURN_HP_RATIO)))
+	attack_power = maxi(1, int(round(float(attack_power) * DEATH_RETURN_ATK_MULT)))
+	defense = maxi(0, defense + DEATH_RETURN_DEF_DELTA)
+	speed = maxi(1, speed + DEATH_RETURN_SPEED_DELTA)
+	dodge_chance = clampf(dodge_chance * DEATH_RETURN_DODGE_MULT, 0.0, 1.0)
+	crit_chance = clampf(crit_chance * DEATH_RETURN_CRIT_MULT, 0.0, 1.0)
+	if uses_heart_demon():
+		heart_demon = clampi(
+			maxi(heart_demon, DEATH_RETURN_HEART_DEMON),
+			0,
+			max_heart_demon
+		)
 
 
 func first_attack_skill() -> SkillData:
@@ -255,15 +368,31 @@ func add_or_refresh_status(status_id: String, turns: int, stacks: int = 1, value
 
 
 func incoming_damage_multiplier() -> float:
+	var m: float = 1.0
 	if has_status(STATUS_VULNERABLE):
-		return 1.0 + VULNERABLE_DAMAGE_BONUS
-	return 1.0
+		m += VULNERABLE_DAMAGE_BONUS
+	if turn_affliction == AFFLICTION_RAGE:
+		m += RAGE_INCOMING_BONUS
+	return m
 
 
 func outgoing_damage_multiplier() -> float:
+	var m: float = 1.0
 	if has_status(STATUS_FOCUS):
-		return 1.0 + FOCUS_DAMAGE_BONUS
-	return 1.0
+		m += FOCUS_DAMAGE_BONUS
+	if has_status(STATUS_BREAK):
+		m -= BREAK_OUTGOING_PENALTY
+	if turn_affliction == AFFLICTION_RAGE:
+		m += RAGE_OUTGOING_BONUS
+	return maxf(0.1, m)
+
+
+func is_exhausted() -> bool:
+	return has_status(STATUS_EXHAUST)
+
+
+func has_windup_pending() -> bool:
+	return not windup_pending.is_empty() and str(windup_pending.get("skill_id", "")) != ""
 
 
 func effective_defense() -> int:
@@ -274,8 +403,13 @@ func effective_defense() -> int:
 	return d
 
 
+## 最近一次持續傷害（供 UI 飄字）；讀後可清。
+var last_dot_event: Dictionary = {}
+
+
 ## 回合開始：毒傷；回傳日誌片段。
 func tick_status_start_of_turn() -> String:
+	last_dot_event = {}
 	var poison: Variant = get_status(STATUS_POISON)
 	if poison == null or not is_alive():
 		return ""
@@ -288,6 +422,11 @@ func tick_status_start_of_turn() -> String:
 	poison["stacks"] = stacks - 1
 	if int(poison["stacks"]) <= 0:
 		_remove_status(STATUS_POISON)
+	last_dot_event = {
+		"kind": "poison",
+		"damage": dealt,
+		"stacks": stacks,
+	}
 	return "%s 毒發 %d 層，受傷 %d（HP %d/%d）。" % [
 		display_name, stacks, dealt, hp, max_hp,
 	]
@@ -341,6 +480,20 @@ func status_labels() -> Array[Dictionary]:
 				out.append({"code": "毒", "tip": "中毒：%d 層，回合初每層 %d 傷" % [
 					int(s.get("stacks", 0)), POISON_DAMAGE_PER_STACK,
 				]})
+			STATUS_BREAK:
+				out.append({"code": "破", "tip": "破勢：造成傷害−%d%%（剩%d回）" % [
+					int(BREAK_OUTGOING_PENALTY * 100.0), int(s.get("turns", 0)),
+				]})
+			STATUS_COUNTERSHOCK:
+				out.append({"code": "震", "tip": "反震：下次受擊反彈攻擊×%.0f%%" % [
+					COUNTERSHOCK_ATK_MULT * 100.0,
+				]})
+			STATUS_WINDUP:
+				out.append({"code": "蓄", "tip": "蓄力：下回合強技釋放"})
+			STATUS_EXHAUST:
+				out.append({"code": "脫", "tip": "脫力：本動無法行動（剩%d回）" % int(s.get("turns", 0))})
+	if has_windup_pending() and not has_status(STATUS_WINDUP):
+		out.append({"code": "蓄", "tip": "蓄力：下回合強技釋放"})
 	return out
 
 

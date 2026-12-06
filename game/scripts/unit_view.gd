@@ -8,7 +8,8 @@ signal unit_unhovered(combatant: Combatant)
 
 const HP_BAR_H: int = 14
 const DEMON_BAR_H: int = 8
-const TICK_EVERY: int = 50
+const FLOAT_FADE_SEC: float = 1.5
+const FLOAT_HOLD_SEC: float = 0.52
 
 var combatant: Combatant = null
 var selected: bool = false
@@ -110,14 +111,17 @@ func refresh() -> void:
 	_set_body_visible(true)
 
 	if icon_label:
-		icon_label.text = combatant.display_name
-		icon_label.tooltip_text = "%s · %s" % [
-			combatant.display_name,
-			combatant.dao_path if combatant.dao_path != "" else ("敵" if not combatant.is_ally() else ""),
-		]
-		# 全名：略縮字級以免擠爆格
-		var name_len: int = combatant.display_name.length()
-		icon_label.add_theme_font_size_override("font_size", 14 if name_len <= 4 else 11)
+		if combatant.is_elite and not combatant.is_ally():
+			icon_label.text = "◆%s" % combatant.display_name
+			icon_label.tooltip_text = "精英 · %s" % combatant.display_name
+		else:
+			icon_label.text = combatant.display_name
+			icon_label.tooltip_text = "%s · %s" % [
+				combatant.display_name,
+				combatant.dao_path if combatant.dao_path != "" else ("敵" if not combatant.is_ally() else ""),
+			]
+		var name_len: int = icon_label.text.length()
+		icon_label.add_theme_font_size_override("font_size", 14 if name_len <= 5 else 11)
 
 	_refresh_hp_bar()
 	_refresh_demon_bar()
@@ -143,17 +147,22 @@ func _apply_unit_style() -> void:
 		style.bg_color = Color(0.16, 0.26, 0.3, 0.96)
 	else:
 		style.bg_color = Color(0.32, 0.12, 0.12, 0.96)
+	var possessed: bool = combatant.uses_heart_demon() and combatant.possessed
+	if possessed:
+		style.bg_color = style.bg_color.lerp(Color(0.35, 0.08, 0.28, 0.96), 0.45)
 	if targetable:
-		# 中央淺色可選：略提亮底＋淡金邊
 		style.bg_color = style.bg_color.lightened(0.18)
 		style.set_border_width_all(2)
 		style.border_color = Color(0.82, 0.74, 0.48, 0.95)
+	elif possessed:
+		style.set_border_width_all(3)
+		style.border_color = Color(0.72, 0.22, 0.48, 1)
 	else:
 		style.set_border_width_all(2)
 		style.border_color = Color(0.55, 0.45, 0.35)
 	if frontier_edge:
 		style.border_width_right = 3
-		if not targetable:
+		if not targetable and not possessed:
 			style.border_color = Color(0.7, 0.35, 0.28)
 	style.set_corner_radius_all(3)
 	add_theme_stylebox_override("panel", style)
@@ -168,8 +177,11 @@ func _rebuild_status_icons() -> void:
 		return
 	if is_current_actor:
 		_add_status_chip("動", Color(0.85, 0.7, 0.35), "本回合行動者")
-	if combatant.uses_heart_demon() and combatant.is_heart_demon_full():
-		_add_status_chip("魔", Color(0.75, 0.25, 0.55), "心魔將滿／走火")
+	if combatant.uses_heart_demon() and combatant.possessed:
+		var tip: String = "入魔"
+		if combatant.turn_affliction != "":
+			tip = "入魔·%s" % combatant.turn_affliction
+		_add_status_chip("魔", Color(0.75, 0.25, 0.55), tip)
 	elif combatant.uses_heart_demon() and combatant.max_heart_demon > 0 \
 			and float(combatant.heart_demon) / float(combatant.max_heart_demon) >= 0.7:
 		_add_status_chip("壓", Color(0.55, 0.35, 0.65), "心魔偏高")
@@ -194,6 +206,14 @@ func _status_chip_color(code: String) -> Color:
 			return Color(0.55, 0.68, 0.4)
 		"毒":
 			return Color(0.4, 0.62, 0.35)
+		"破":
+			return Color(0.65, 0.35, 0.3)
+		"震":
+			return Color(0.7, 0.55, 0.25)
+		"蓄":
+			return Color(0.75, 0.45, 0.2)
+		"脫":
+			return Color(0.4, 0.4, 0.45)
 		_:
 			return Color(0.45, 0.4, 0.38)
 
@@ -238,36 +258,18 @@ func _refresh_hp_bar() -> void:
 	hp_fill.offset_right = 0
 	hp_fill.offset_bottom = 0
 	hp_value.text = "%d" % combatant.hp
-	_rebuild_hp_ticks()
+	_clear_hp_ticks()
 
 
 func _on_hp_bar_resized() -> void:
-	if combatant != null and combatant.is_alive():
-		_rebuild_hp_ticks()
+	_clear_hp_ticks()
 
 
-func _rebuild_hp_ticks() -> void:
-	if hp_ticks == null or combatant == null or hp_bar_host == null:
+func _clear_hp_ticks() -> void:
+	if hp_ticks == null:
 		return
 	for child in hp_ticks.get_children():
 		child.queue_free()
-	var w: float = hp_bar_host.size.x
-	if w <= 1.0 or combatant.max_hp <= 0:
-		return
-	var mark: int = TICK_EVERY
-	while mark < combatant.max_hp:
-		var x_ratio: float = float(mark) / float(combatant.max_hp)
-		var tick := ColorRect.new()
-		tick.color = Color(1, 1, 1, 0.75)
-		tick.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		tick.anchor_left = x_ratio
-		tick.anchor_right = x_ratio
-		tick.anchor_top = 0.0
-		tick.anchor_bottom = 1.0
-		tick.offset_left = -1.0
-		tick.offset_right = 1.0
-		hp_ticks.add_child(tick)
-		mark += TICK_EVERY
 
 
 func _refresh_demon_bar() -> void:
@@ -288,10 +290,67 @@ func _refresh_demon_bar() -> void:
 	demon_fill.offset_top = 0
 	demon_fill.offset_right = 0
 	demon_fill.offset_bottom = 0
-	if ratio >= 1.0:
+	if combatant.possessed:
+		demon_fill.color = Color(0.82, 0.2, 0.5, 1)
+	elif ratio >= 1.0:
 		demon_fill.color = Color(0.75, 0.25, 0.55, 1)
 	else:
 		demon_fill.color = Color(0.48, 0.28, 0.62, 1)
+	_rebuild_demon_clear_mark()
+
+
+func _rebuild_demon_clear_mark() -> void:
+	if demon_bar_host == null or combatant == null:
+		return
+	var old: Node = demon_bar_host.get_node_or_null("ClearMark")
+	if old != null:
+		old.queue_free()
+	if combatant.max_heart_demon <= 0:
+		return
+	var clear_ratio: float = clampf(
+		float(combatant.possession_clear_threshold()) / float(combatant.max_heart_demon),
+		0.0,
+		1.0
+	)
+	var mark := ColorRect.new()
+	mark.name = "ClearMark"
+	mark.color = Color(0.95, 0.85, 0.55, 0.95)
+	mark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mark.tooltip_text = "入魔解除線（心魔≤%d）" % combatant.possession_clear_threshold()
+	mark.anchor_left = clear_ratio
+	mark.anchor_right = clear_ratio
+	mark.anchor_top = 0.0
+	mark.anchor_bottom = 1.0
+	mark.offset_left = -1.0
+	mark.offset_right = 1.0
+	mark.z_index = 2
+	demon_bar_host.add_child(mark)
+
+
+func show_float_text(lines: Array, emphasize: bool = false) -> void:
+	## lines: Array of {text, color}
+	var host := Control.new()
+	host.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	host.set_anchors_preset(Control.PRESET_FULL_RECT)
+	host.z_index = 20
+	add_child(host)
+	var y: float = 4.0
+	for entry in lines:
+		var lab := Label.new()
+		lab.text = str(entry.get("text", ""))
+		lab.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		lab.add_theme_font_size_override("font_size", 16 if emphasize else 12)
+		lab.add_theme_color_override("font_color", entry.get("color", Color.WHITE) as Color)
+		lab.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+		lab.add_theme_constant_override("outline_size", 4)
+		lab.position = Vector2(2, y)
+		lab.size = Vector2(maxi(40, int(size.x) - 4), 18)
+		lab.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		host.add_child(lab)
+		y += 16.0 if not emphasize else 20.0
+	var tw := create_tween()
+	tw.tween_property(host, "modulate:a", 0.0, FLOAT_FADE_SEC).set_delay(FLOAT_HOLD_SEC)
+	tw.tween_callback(host.queue_free)
 
 
 func _update_modulate() -> void:
