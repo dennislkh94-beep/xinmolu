@@ -20,12 +20,15 @@ $Project = "C:\Users\user\Projects\xinmolu\game"
 
 ---
 
-## 用編輯器玩戰鬥切片
+## 用編輯器玩（小鎮 → 戰鬥閉環）
 
 1. 執行 `$Godot`（或開始功能表搜尋 Godot）。
 2. **Import** → 選 `C:\Users\user\Projects\xinmolu\game\project.godot`。
-3. 開啟後按右上角 **Play（F5）**；主場景已是 `scenes/battle.tscn`。
-4. 操作：三關秘境戰役。輪到我方時選技能（注意射程高亮）→「使用」→ 點合法目標；「調息」減心魔；心魔滿會走火（可傷友）。勝則自動下一關，第三關為頭目。
+3. 開啟後按右上角 **Play（F5）**；主場景為 `scenes/town.tscn`（小鎮 hub）。
+4. 小鎮：名冊／鎮魔窟（祭壇）／藥廬／招賢棧／啟程。啟程編隊後進入既有三關戰鬥；結算確認後回城。
+5. 戰鬥操作：選技能（注意射程高亮）→「使用」→ 點合法目標；「調息」減心魔；心魔滿會走火（可傷友）。
+
+若要單獨開戰鬥場景：編輯器中開啟 `scenes/battle.tscn` 再 Play 該場景（無出征名單時用預設三人）。
 
 ---
 
@@ -33,6 +36,7 @@ $Project = "C:\Users\user\Projects\xinmolu\game"
 
 ```powershell
 & $GodotConsole --headless --path $Project --script res://scripts/headless_combat_test.gd
+& $GodotConsole --headless --path $Project --script res://scripts/headless_town_test.gd
 ```
 
 看到 `ALL_TESTS_PASSED` 即通過。
@@ -64,18 +68,11 @@ python tools/analyze_playtest.py tools/sample_playtest_events.jsonl
 
 ## 「建設遊戲」建議順序
 
-本專案是**驗證切片**，不是一次做完商業成品。建議：
+本專案是**驗證切片**，不是一次做完商業成品。階段驗收清單見 [`DEV_PROGRESS.md`](DEV_PROGRESS.md)（PHASE 0–5）。
 
-| 階段 | 做什麼 | 完成樣子 |
-|------|--------|----------|
-| **現在** | 戰鬥可玩 + 風格文件約束 | 你能打完一場並用 `STYLE_CHECK` 擋偏題改動 |
-| **下一刀** | 心魔崩潰行為（失控一種即可） | 心魔滿時不只自傷，還改變行動 |
-| **再下一刀** | 最小小鎮（選人出戰／休整一項） | 戰鬥前後有據點決策 |
-| **之後** | 秘境一條短線 + 互疑標記 | 閉環對得上 `STYLE_CHECK` §4 |
-
-每次大改前跑 [`STYLE_CHECK.md`](STYLE_CHECK.md) §8。
-
-**調參**：技能／獻祭／心魔／戰死懲罰等，統一看 [`COMBAT_MATH.md`](COMBAT_MATH.md) §0 調參地圖（改表內常數＋對應 `combatant.gd`／`battle_state.gd`／`encounter_data.gd`）。
+每次大改前跑 [`style/CHECKLIST.md`](style/CHECKLIST.md)（先讀 [`STYLE_CHECK.md`](STYLE_CHECK.md) 路由）。  
+**調參**：技能／獻祭／心魔／戰死懲罰等，統一看 [`COMBAT_MATH.md`](COMBAT_MATH.md) §0 調參地圖（改表內常數＋對應 `combatant.gd`／`battle_state.gd`／`encounter_data.gd`）。數字不要寫進風格分冊。  
+**UI 色／字**：方案 A＋F1 見 [`style/PRESENTATION.md`](style/PRESENTATION.md)；程式入口 `game/scripts/ink_ui.gd`，字體在 `game/fonts/`。
 
 ---
 
@@ -93,4 +90,5 @@ python tools/analyze_playtest.py tools/sample_playtest_events.jsonl
 
 - **開啟專案版本提示**：4.3 專案用 4.7 開啟通常可直接升級；若提示轉換，接受即可。  
 - **找不到 Godot**：`winget install GodotEngine.GodotEngine`  
-- **只改腳本**：存檔後回編輯器，場景會重載；大改可重按 F5。
+- **只改腳本**：存檔後回編輯器，場景會重載；大改可重按 F5。  
+- **Cursor GameDev skills**：本機已全域安裝 Godot／router／workflows 等；清單與用法見 [`AGENTS.md`](../AGENTS.md)「全域 GameDev Agent Skills」。

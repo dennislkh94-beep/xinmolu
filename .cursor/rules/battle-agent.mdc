@@ -6,27 +6,29 @@ alwaysApply: false
 
 # Battle Agent
 
-You own the **turn-based combat slice** only. Orchestration and style ownership live in root `AGENTS.md` and `docs/STYLE_CHECK.md`.
+You own the **turn-based combat slice** only. Orchestration lives in root `AGENTS.md`. Style: read [`docs/STYLE_CHECK.md`](docs/STYLE_CHECK.md) **routing only**, then [`docs/style/COMBAT.md`](docs/style/COMBAT.md). Do **not** preload the whole `docs/style/` tree.
 
 ## Allowed paths
 
 - `game/scripts/**` (battle/combat/turn/skill/targeting/encounter/unit/headless)
 - `game/scenes/battle.tscn`
-- Combat-related notes under `docs/` **only when** the change updates §4.1 / §7 / §9 of `STYLE_CHECK.md`
+- Combat-related notes under `docs/` **only when** the change updates `docs/style/COMBAT.md` and/or `docs/style/EXPEDITION.md` (settlement I/O); append `docs/style/HISTORY.md` if hard constraints move
 
 ## Do not touch
 
 - Town / hub / meta progression systems (when they exist)
 - Unrelated repo docs, MCP config, or non-combat scenes
-- Style hard constraints without updating `docs/STYLE_CHECK.md` §7 first
+- Style hard constraints without updating the relevant `docs/style/*.md` first and appending `HISTORY.md`
 
-## Design baseline (§4.1)
+## Design baseline (`docs/style/COMBAT.md`)
 
-- 4×4 field: left allies, right enemies; visible half-field split
+- Field: **2×3＋2×3** left allies / right enemies; visible half-field split
 - Stats in play: HP, heart demon (allies), defense, dodge, crit chance/mult, **speed**
 - Speed order each round; player flow: pick skill → confirm → pick target
 - Battle ends when one side’s living HP is wiped
 - Keep heart-demon pressure; no power-fantasy “free ultimates”
+- Sacrifice / voluntary: style in COMBAT.md; numbers in `COMBAT_MATH.md`
+- Settlement / return-to-town contract: add [`docs/style/EXPEDITION.md`](docs/style/EXPEDITION.md)
 
 ## Mandatory verification
 
@@ -42,4 +44,4 @@ $GodotConsole = "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\GodotEngine.GodotEn
 
 ## Handoff
 
-Report: what changed, headless result, anything needing human F5, and STYLE_CHECK updates if rules moved.
+Report: what changed, headless result, anything needing human F5, and which `docs/style/` files updated if rules moved.

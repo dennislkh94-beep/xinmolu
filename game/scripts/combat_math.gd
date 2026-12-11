@@ -9,8 +9,17 @@ static func roll_hit(rng: RandomNumberGenerator, defender: Combatant) -> bool:
 	return rng.randf() >= defender.dodge_chance
 
 
-static func roll_crit(rng: RandomNumberGenerator, attacker: Combatant) -> bool:
-	return rng.randf() < attacker.crit_chance
+static func roll_crit(
+	rng: RandomNumberGenerator,
+	attacker: Combatant,
+	karma: Dictionary = {}
+) -> bool:
+	var chance: float = attacker.crit_chance
+	if attacker.is_ally():
+		chance += float(karma.get("ally_crit_bonus", 0.0))
+	else:
+		chance += float(karma.get("enemy_crit_bonus", 0.0))
+	return rng.randf() < clampf(chance, 0.0, 0.95)
 
 
 static func base_damage(attacker: Combatant, defender: Combatant, mult: float = 1.0) -> int:
@@ -43,14 +52,15 @@ static func resolve_skill(
 	rng: RandomNumberGenerator,
 	caster: Combatant,
 	target: Combatant,
-	skill: Variant = null
+	skill: Variant = null,
+	karma: Dictionary = {}
 ) -> Dictionary:
 	var sd: SkillData = _as_skill(skill)
 	if sd != null and sd.is_heal():
 		return resolve_heal(caster, target, sd)
 	if sd != null and sd.is_buff():
 		return resolve_buff(caster, target, sd)
-	return resolve_attack(rng, caster, target, skill)
+	return resolve_attack(rng, caster, target, skill, karma)
 
 
 static func resolve_buff(caster: Combatant, target: Combatant, skill: SkillData) -> Dictionary:
@@ -63,6 +73,8 @@ static func resolve_buff(caster: Combatant, target: Combatant, skill: SkillData)
 		"damage_dealt": 0,
 		"dodged": false,
 		"crit": false,
+		"support": true,
+		"buff_fx": true,
 		"log": "",
 	}
 	var buff_target: Combatant = target if target != null else caster
@@ -108,6 +120,8 @@ static func resolve_heal(caster: Combatant, target: Combatant, skill: SkillData)
 		"damage_dealt": 0,
 		"dodged": false,
 		"crit": false,
+		"support": true,
+		"heal_fx": true,
 		"log": "",
 	}
 	if not caster.is_alive() or not target.is_alive():
@@ -141,7 +155,8 @@ static func resolve_attack(
 	rng: RandomNumberGenerator,
 	attacker: Combatant,
 	defender: Combatant,
-	skill: Variant = null
+	skill: Variant = null,
+	karma: Dictionary = {}
 ) -> Dictionary:
 	var sd: SkillData = _as_skill(skill)
 	var skill_name: String = sd.skill_name if sd != null else "攻擊"
@@ -181,12 +196,16 @@ static func resolve_attack(
 	raw *= attacker.outgoing_damage_multiplier()
 	raw *= defender.incoming_damage_multiplier()
 
-	var is_crit: bool = roll_crit(rng, attacker)
+	var is_crit: bool = roll_crit(rng, attacker, karma)
 	result["crit"] = is_crit
 	if is_crit:
 		raw *= attacker.crit_multiplier
 
 	var damage: int = maxi(1, int(round(raw)))
+	if not attacker.is_ally():
+		var emult: float = float(karma.get("enemy_damage_mult", 1.0))
+		if emult != 1.0:
+			damage = maxi(1, int(round(float(damage) * emult)))
 	result["raw_damage"] = damage
 	var dealt: int = defender.apply_damage(damage)
 	result["damage_dealt"] = dealt
@@ -224,8 +243,9 @@ static func resolve_attack(
 
 	var demon_gain: int = 0
 	if attacker.uses_heart_demon():
-		attacker.add_heart_demon(Combatant.ATTACK_HEART_DEMON_GAIN)
-		demon_gain = Combatant.ATTACK_HEART_DEMON_GAIN
+		var base_gain: int = Combatant.ATTACK_HEART_DEMON_GAIN + maxi(0, attacker.extra_attack_heart_demon)
+		attacker.add_heart_demon(base_gain)
+		demon_gain = base_gain
 		if sd != null and sd.self_heart_demon > 0:
 			attacker.add_heart_demon(sd.self_heart_demon)
 			demon_gain += sd.self_heart_demon

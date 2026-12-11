@@ -16,6 +16,15 @@ enum EffectKind {
 	BUFF,
 }
 
+## 改命用五類（DUOJI／PHASE 2）
+enum SkillTag {
+	ATTACK,
+	DEFENSE,
+	HEAL,
+	WEAKEN,
+	SUPPORT,
+}
+
 enum RowRule {
 	ANY,
 	SAME_ROW,
@@ -27,6 +36,7 @@ enum RowRule {
 @export_multiline var description: String = ""
 @export var target_type: TargetType = TargetType.ENEMY_SINGLE
 @export var effect_kind: EffectKind = EffectKind.ATTACK
+@export var skill_tag: SkillTag = SkillTag.ATTACK
 @export var power_multiplier: float = 1.0
 @export var heal_amount: int = 20
 ## 欄距：前排↔前排=1，前排↔後排=2，後排↔後排=3。
@@ -67,6 +77,7 @@ static func make_attack(
 	s.description = p_desc
 	s.target_type = TargetType.ENEMY_SINGLE
 	s.effect_kind = EffectKind.ATTACK
+	s.skill_tag = SkillTag.ATTACK
 	s.power_multiplier = p_mult
 	s.range_min = p_range_min
 	s.range_max = p_range_max
@@ -86,11 +97,40 @@ static func make_heal(
 	s.description = p_desc
 	s.target_type = TargetType.ALLY_SINGLE
 	s.effect_kind = EffectKind.HEAL
+	s.skill_tag = SkillTag.HEAL
 	s.heal_amount = p_heal
 	s.range_min = 0
 	s.range_max = 99
 	s.row_rule = RowRule.ANY
 	return s
+
+
+static func tag_key(tag: SkillTag) -> String:
+	match tag:
+		SkillTag.DEFENSE:
+			return "defense"
+		SkillTag.HEAL:
+			return "heal"
+		SkillTag.WEAKEN:
+			return "weaken"
+		SkillTag.SUPPORT:
+			return "support"
+		_:
+			return "attack"
+
+
+static func tag_label(tag: SkillTag) -> String:
+	match tag:
+		SkillTag.DEFENSE:
+			return "防禦"
+		SkillTag.HEAL:
+			return "治療"
+		SkillTag.WEAKEN:
+			return "削弱"
+		SkillTag.SUPPORT:
+			return "輔助"
+		_:
+			return "攻擊"
 
 
 static func make(p_id: String, p_name: String, p_desc: String) -> SkillData:

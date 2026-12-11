@@ -6,8 +6,9 @@ signal cell_clicked(pos: Vector2i, combatant: Combatant)
 signal unit_hovered(combatant: Combatant)
 signal unit_unhovered(combatant: Combatant)
 
-const HP_BAR_H: int = 14
-const DEMON_BAR_H: int = 8
+const HP_BAR_H: int = 11
+const DEMON_BAR_H: int = 5
+const STATUS_CHIP_MAX: int = 2
 const FLOAT_FADE_SEC: float = 1.5
 const FLOAT_HOLD_SEC: float = 0.52
 
@@ -17,6 +18,12 @@ var targetable: bool = false
 var is_current_actor: bool = false
 var move_dest: bool = false
 var frontier_edge: bool = false
+## 敵方共業色檔（-1＝未套用）
+var karma_tier: int = -1
+var _karma_tween: Tween = null
+var _fx_tween: Tween = null
+var _fx_home: Vector2 = Vector2.ZERO
+var _fx_home_valid: bool = false
 
 @onready var icon_label: Label = $VBox/IconLabel
 @onready var status_row: HBoxContainer = $VBox/StatusRow
@@ -70,6 +77,8 @@ func set_current_actor(v: bool) -> void:
 	is_current_actor = v
 	_update_modulate()
 	_rebuild_status_icons()
+	if combatant != null and combatant.is_alive():
+		_apply_unit_style()
 
 
 func set_move_dest(v: bool) -> void:
@@ -81,6 +90,50 @@ func set_frontier_edge(v: bool) -> void:
 	frontier_edge = v
 	if combatant == null or not combatant.is_alive():
 		_apply_empty_style()
+
+
+func set_karma_tier(tier: int, animate: bool = false) -> void:
+	var t: int = clampi(tier, 0, 3)
+	var changed: bool = karma_tier != t
+	karma_tier = t
+	if combatant != null and combatant.is_alive() and not combatant.is_ally():
+		_apply_unit_style()
+		if animate and changed:
+			_flash_karma_transition()
+
+
+func _flash_karma_transition() -> void:
+	if _karma_tween != null:
+		_karma_tween.kill()
+	modulate = Color(1.4, 1.25, 1.15, 1.0)
+	_karma_tween = create_tween()
+	_karma_tween.tween_property(
+		self, "modulate", Color.WHITE, BattleState.KARMA_TIER_TRANSITION_SEC
+	)
+
+
+static func karma_enemy_colors(tier: int) -> Dictionary:
+	match clampi(tier, 0, 3):
+		1:
+			return {
+				"bg": Color("E5D4B8"),
+				"border": Color("A87840"),
+			}
+		2:
+			return {
+				"bg": Color("E8C8C0"),
+				"border": InkUI.KARMA,
+			}
+		3:
+			return {
+				"bg": Color("E0B4AC"),
+				"border": InkUI.SACRIFICE.darkened(0.05),
+			}
+		_:
+			return {
+				"bg": InkUI.ENEMY_CELL_BASE,
+				"border": InkUI.ENEMY_BORDER,
+			}
 
 
 func _set_body_visible(v: bool) -> void:
@@ -121,7 +174,7 @@ func refresh() -> void:
 				combatant.dao_path if combatant.dao_path != "" else ("敵" if not combatant.is_ally() else ""),
 			]
 		var name_len: int = icon_label.text.length()
-		icon_label.add_theme_font_size_override("font_size", 14 if name_len <= 5 else 11)
+		InkUI.apply_label_font(icon_label, 13 if name_len <= 5 else 11, false, InkUI.INK)
 
 	_refresh_hp_bar()
 	_refresh_demon_bar()
@@ -132,38 +185,38 @@ func refresh() -> void:
 
 func _apply_empty_style() -> void:
 	var style_empty := StyleBoxFlat.new()
-	style_empty.bg_color = Color(0.1, 0.09, 0.08, 0.9)
+	style_empty.bg_color = InkUI.EMPTY_CELL
 	style_empty.set_border_width_all(1)
-	style_empty.border_color = Color(0.28, 0.22, 0.18)
-	if frontier_edge:
-		style_empty.border_width_right = 3
-		style_empty.border_color = Color(0.65, 0.32, 0.24)
+	style_empty.border_color = InkUI.EMPTY_BORDER
 	add_theme_stylebox_override("panel", style_empty)
+	if empty_label:
+		InkUI.apply_label_font(empty_label, 14, false, InkUI.MUTED)
 
 
 func _apply_unit_style() -> void:
 	var style := StyleBoxFlat.new()
 	if combatant.is_ally():
-		style.bg_color = Color(0.16, 0.26, 0.3, 0.96)
+		style.bg_color = InkUI.ALLY_CELL
+		style.border_color = InkUI.ALLY_BORDER
 	else:
-		style.bg_color = Color(0.32, 0.12, 0.12, 0.96)
+		var kc: Dictionary = karma_enemy_colors(karma_tier if karma_tier >= 0 else 0)
+		style.bg_color = kc["bg"]
+		style.border_color = kc["border"]
 	var possessed: bool = combatant.uses_heart_demon() and combatant.possessed
 	if possessed:
-		style.bg_color = style.bg_color.lerp(Color(0.35, 0.08, 0.28, 0.96), 0.45)
+		style.bg_color = style.bg_color.lerp(InkUI.XINMO.lightened(0.35), 0.45)
 	if targetable:
-		style.bg_color = style.bg_color.lightened(0.18)
-		style.set_border_width_all(2)
-		style.border_color = Color(0.82, 0.74, 0.48, 0.95)
+		style.bg_color = style.bg_color.lerp(InkUI.TARGET_GLOW, 0.35)
+		style.set_border_width_all(3)
+		style.border_color = InkUI.TARGET_BORDER
 	elif possessed:
 		style.set_border_width_all(3)
-		style.border_color = Color(0.72, 0.22, 0.48, 1)
+		style.border_color = InkUI.XINMO
+	elif is_current_actor:
+		style.set_border_width_all(3)
+		style.border_color = InkUI.KARMA.lightened(0.15)
 	else:
 		style.set_border_width_all(2)
-		style.border_color = Color(0.55, 0.45, 0.35)
-	if frontier_edge:
-		style.border_width_right = 3
-		if not targetable and not possessed:
-			style.border_color = Color(0.7, 0.35, 0.28)
 	style.set_corner_radius_all(3)
 	add_theme_stylebox_override("panel", style)
 
@@ -174,48 +227,59 @@ func _rebuild_status_icons() -> void:
 	for child in status_row.get_children():
 		child.queue_free()
 	if combatant == null or not combatant.is_alive():
+		status_row.visible = false
 		return
-	if is_current_actor:
-		_add_status_chip("動", Color(0.85, 0.7, 0.35), "本回合行動者")
+	## 優先序：魔／壓 → 危 → 狀態碼；「動」改由邊框／亮度提示，不佔晶片
+	var pending: Array[Dictionary] = []
 	if combatant.uses_heart_demon() and combatant.possessed:
 		var tip: String = "入魔"
 		if combatant.turn_affliction != "":
 			tip = "入魔·%s" % combatant.turn_affliction
-		_add_status_chip("魔", Color(0.75, 0.25, 0.55), tip)
+		pending.append({"txt": "魔", "col": InkUI.XINMO_POSSESSED, "tip": tip})
 	elif combatant.uses_heart_demon() and combatant.max_heart_demon > 0 \
 			and float(combatant.heart_demon) / float(combatant.max_heart_demon) >= 0.7:
-		_add_status_chip("壓", Color(0.55, 0.35, 0.65), "心魔偏高")
+		pending.append({"txt": "壓", "col": InkUI.XINMO, "tip": "心魔偏高"})
 	if combatant.hp * 2 <= combatant.max_hp:
-		_add_status_chip("危", Color(0.7, 0.3, 0.25), "殘血")
+		pending.append({"txt": "危", "col": InkUI.SACRIFICE, "tip": "殘血"})
 	for entry in combatant.status_labels():
-		var code: String = str(entry.get("code", "?"))
-		var tip: String = str(entry.get("tip", ""))
-		var col: Color = _status_chip_color(code)
-		_add_status_chip(code, col, tip)
+		pending.append({
+			"txt": str(entry.get("code", "?")),
+			"col": _status_chip_color(str(entry.get("code", "?"))),
+			"tip": str(entry.get("tip", "")),
+		})
+	var shown: int = 0
+	for item in pending:
+		if shown >= STATUS_CHIP_MAX:
+			break
+		_add_status_chip(str(item["txt"]), item["col"] as Color, str(item["tip"]))
+		shown += 1
+	status_row.visible = shown > 0
 
 
 func _status_chip_color(code: String) -> Color:
 	match code:
 		"傷":
-			return Color(0.78, 0.42, 0.28)
+			return InkUI.SACRIFICE.lightened(0.15)
 		"嘲":
-			return Color(0.72, 0.55, 0.28)
+			return InkUI.KARMA.lightened(0.1)
 		"防":
-			return Color(0.35, 0.55, 0.7)
+			return InkUI.SECONDARY
 		"氣":
-			return Color(0.55, 0.68, 0.4)
+			return InkUI.DUOJI.lightened(0.2)
 		"毒":
-			return Color(0.4, 0.62, 0.35)
+			return InkUI.DUOJI
 		"破":
-			return Color(0.65, 0.35, 0.3)
+			return InkUI.SACRIFICE
 		"震":
-			return Color(0.7, 0.55, 0.25)
+			return InkUI.KARMA
 		"蓄":
-			return Color(0.75, 0.45, 0.2)
+			return InkUI.KARMA.lightened(0.05)
 		"脫":
-			return Color(0.4, 0.4, 0.45)
+			return InkUI.MUTED
+		"衛":
+			return InkUI.SECONDARY.lightened(0.1)
 		_:
-			return Color(0.45, 0.4, 0.38)
+			return InkUI.MUTED
 
 
 func _add_status_chip(txt: String, col: Color, tip: String) -> void:
@@ -223,21 +287,20 @@ func _add_status_chip(txt: String, col: Color, tip: String) -> void:
 	var wrap := PanelContainer.new()
 	wrap.tooltip_text = tip
 	wrap.mouse_filter = Control.MOUSE_FILTER_PASS
-	wrap.custom_minimum_size = Vector2(18, 16)
+	wrap.custom_minimum_size = Vector2(14, 13)
 	var bg := StyleBoxFlat.new()
 	bg.bg_color = col
 	bg.set_corner_radius_all(2)
-	bg.content_margin_left = 3
-	bg.content_margin_right = 3
-	bg.content_margin_top = 1
-	bg.content_margin_bottom = 1
+	bg.content_margin_left = 2
+	bg.content_margin_right = 2
+	bg.content_margin_top = 0
+	bg.content_margin_bottom = 0
 	wrap.add_theme_stylebox_override("panel", bg)
 	var chip := Label.new()
 	chip.text = txt
 	chip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	chip.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	chip.add_theme_font_size_override("font_size", 10)
-	chip.add_theme_color_override("font_color", Color(0.95, 0.92, 0.85))
+	InkUI.apply_label_font(chip, 9, false, Color("F5F0EA"))
 	chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	wrap.add_child(chip)
 	status_row.add_child(wrap)
@@ -257,7 +320,14 @@ func _refresh_hp_bar() -> void:
 	hp_fill.offset_top = 0
 	hp_fill.offset_right = 0
 	hp_fill.offset_bottom = 0
+	## 數字置於整條血量軌道中央（非填色段中央）
+	hp_value.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	hp_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hp_value.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	hp_value.text = "%d" % combatant.hp
+	InkUI.apply_label_font(hp_value, 10, false, InkUI.HP_TEXT)
+	hp_value.add_theme_color_override("font_outline_color", Color(0.12, 0.14, 0.12, 0.9))
+	hp_value.add_theme_constant_override("outline_size", 2)
 	_clear_hp_ticks()
 
 
@@ -291,11 +361,11 @@ func _refresh_demon_bar() -> void:
 	demon_fill.offset_right = 0
 	demon_fill.offset_bottom = 0
 	if combatant.possessed:
-		demon_fill.color = Color(0.82, 0.2, 0.5, 1)
+		demon_fill.color = InkUI.XINMO_POSSESSED
 	elif ratio >= 1.0:
-		demon_fill.color = Color(0.75, 0.25, 0.55, 1)
+		demon_fill.color = InkUI.XINMO_HIGH
 	else:
-		demon_fill.color = Color(0.48, 0.28, 0.62, 1)
+		demon_fill.color = InkUI.XINMO
 	_rebuild_demon_clear_mark()
 
 
@@ -314,7 +384,7 @@ func _rebuild_demon_clear_mark() -> void:
 	)
 	var mark := ColorRect.new()
 	mark.name = "ClearMark"
-	mark.color = Color(0.95, 0.85, 0.55, 0.95)
+	mark.color = InkUI.KARMA.lightened(0.25)
 	mark.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	mark.tooltip_text = "入魔解除線（心魔≤%d）" % combatant.possession_clear_threshold()
 	mark.anchor_left = clear_ratio
@@ -327,40 +397,152 @@ func _rebuild_demon_clear_mark() -> void:
 	demon_bar_host.add_child(mark)
 
 
+func _capture_fx_home() -> void:
+	if not _fx_home_valid:
+		_fx_home = position
+		_fx_home_valid = true
+
+
+func reset_fx_pose() -> void:
+	if _fx_tween != null:
+		_fx_tween.kill()
+		_fx_tween = null
+	if _fx_home_valid:
+		position = _fx_home
+	scale = Vector2.ONE
+	modulate.a = 1.0
+	_update_modulate()
+	_fx_home_valid = false
+
+
+func is_combatant_dead_visual() -> bool:
+	return combatant != null and not combatant.is_alive()
+
+
+func play_lunge(delta: Vector2) -> void:
+	_capture_fx_home()
+	if _fx_tween != null:
+		_fx_tween.kill()
+	position = _fx_home
+	_fx_tween = create_tween()
+	_fx_tween.set_ignore_time_scale(true)
+	_fx_tween.tween_property(self, "position", _fx_home + delta, 0.07).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_fx_tween.tween_property(self, "position", _fx_home, 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+
+## 回復／輔助施術：輕抬＋柔亮，非攻擊拉出
+func play_cast_support() -> void:
+	_capture_fx_home()
+	if _fx_tween != null:
+		_fx_tween.kill()
+	position = _fx_home
+	modulate = Color(1.08, 1.12, 1.06, 1.0)
+	_fx_tween = create_tween()
+	_fx_tween.set_ignore_time_scale(true)
+	_fx_tween.tween_property(self, "position", _fx_home + Vector2(0, -6), 0.1).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	_fx_tween.parallel().tween_property(self, "scale", Vector2(1.02, 1.05), 0.1)
+	_fx_tween.tween_property(self, "position", _fx_home, 0.14).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_fx_tween.parallel().tween_property(self, "scale", Vector2.ONE, 0.14)
+	_fx_tween.parallel().tween_property(self, "modulate", Color.WHITE, 0.14)
+
+
+## 受治療／增益：向上脈衝＋語義色閃，非受擊擊退
+func play_receive_support(is_heal: bool = true) -> void:
+	_capture_fx_home()
+	if _fx_tween != null:
+		_fx_tween.kill()
+	var flash: Color = Color(0.92, 1.18, 1.05, 1.0) if is_heal else Color(0.95, 1.1, 1.18, 1.0)
+	modulate = flash
+	_fx_tween = create_tween()
+	_fx_tween.set_ignore_time_scale(true)
+	_fx_tween.tween_property(self, "position", _fx_home + Vector2(0, -5), 0.1).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	_fx_tween.parallel().tween_property(self, "scale", Vector2(1.06, 1.08), 0.1)
+	_fx_tween.tween_property(self, "position", _fx_home, 0.16).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_fx_tween.parallel().tween_property(self, "scale", Vector2.ONE, 0.16)
+	_fx_tween.parallel().tween_property(self, "modulate", Color.WHITE, 0.16)
+
+
+func play_hit_react(knock: Vector2, emphasize: bool = false) -> void:
+	_capture_fx_home()
+	if _fx_tween != null:
+		_fx_tween.kill()
+	var flash: Color = Color(1.35, 1.15, 1.1, 1.0) if emphasize else Color(1.2, 1.05, 1.0, 1.0)
+	modulate = flash
+	_fx_tween = create_tween()
+	_fx_tween.set_ignore_time_scale(true)
+	_fx_tween.tween_property(self, "position", _fx_home + knock, 0.06).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_fx_tween.parallel().tween_property(self, "scale", Vector2(1.04, 0.94), 0.06)
+	_fx_tween.tween_property(self, "position", _fx_home, 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_fx_tween.parallel().tween_property(self, "scale", Vector2.ONE, 0.12)
+	_fx_tween.parallel().tween_property(self, "modulate", Color.WHITE, 0.12)
+
+
+func play_dodge(attack_dir: Vector2) -> void:
+	_capture_fx_home()
+	if _fx_tween != null:
+		_fx_tween.kill()
+	var side := Vector2(-attack_dir.y, attack_dir.x)
+	if side.length_squared() < 0.01:
+		side = Vector2(0, -1)
+	side = side.normalized() * 12.0
+	_fx_tween = create_tween()
+	_fx_tween.set_ignore_time_scale(true)
+	_fx_tween.tween_property(self, "position", _fx_home + side, 0.08).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_fx_tween.tween_property(self, "position", _fx_home, 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+
+
+func play_death_pop() -> void:
+	_capture_fx_home()
+	if _fx_tween != null:
+		_fx_tween.kill()
+	_fx_tween = create_tween()
+	_fx_tween.set_ignore_time_scale(true)
+	_fx_tween.tween_property(self, "scale", Vector2(1.08, 0.88), 0.06)
+	_fx_tween.tween_property(self, "scale", Vector2(0.92, 0.92), 0.16)
+	_fx_tween.parallel().tween_property(self, "modulate:a", 0.35, 0.16)
+
+
 func show_float_text(lines: Array, emphasize: bool = false) -> void:
-	## lines: Array of {text, color}
+	## lines: Array of {text, color}；我方偏右、敵方偏左，避免遮名。
+	if lines.is_empty():
+		return
 	var host := Control.new()
 	host.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	host.set_anchors_preset(Control.PRESET_FULL_RECT)
 	host.z_index = 20
 	add_child(host)
-	var y: float = 4.0
+	var ally_side: bool = combatant == null or combatant.is_ally()
+	var x_off: float = size.x * 0.42 if ally_side else size.x * -0.08
+	var y: float = 2.0
 	for entry in lines:
 		var lab := Label.new()
 		lab.text = str(entry.get("text", ""))
-		lab.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		lab.add_theme_font_size_override("font_size", 16 if emphasize else 12)
-		lab.add_theme_color_override("font_color", entry.get("color", Color.WHITE) as Color)
-		lab.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+		lab.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT if ally_side else HORIZONTAL_ALIGNMENT_RIGHT
+		InkUI.apply_label_font(lab, 16 if emphasize else 13, false, entry.get("color", InkUI.FLOAT_DMG) as Color)
+		lab.add_theme_color_override("font_outline_color", InkUI.FLOAT_OUTLINE)
 		lab.add_theme_constant_override("outline_size", 4)
-		lab.position = Vector2(2, y)
-		lab.size = Vector2(maxi(40, int(size.x) - 4), 18)
+		var lw: float = maxf(48.0, size.x * 0.55)
+		lab.position = Vector2(x_off if ally_side else size.x - lw + x_off, y)
+		lab.size = Vector2(lw, 20)
 		lab.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		host.add_child(lab)
 		y += 16.0 if not emphasize else 20.0
+	var rise: float = 18.0 if emphasize else 12.0
 	var tw := create_tween()
-	tw.tween_property(host, "modulate:a", 0.0, FLOAT_FADE_SEC).set_delay(FLOAT_HOLD_SEC)
+	tw.set_ignore_time_scale(true)
+	tw.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.tween_property(host, "position:y", host.position.y - rise, FLOAT_FADE_SEC)
+	tw.parallel().tween_property(host, "modulate:a", 0.0, FLOAT_FADE_SEC).set_delay(FLOAT_HOLD_SEC)
 	tw.tween_callback(host.queue_free)
 
 
 func _update_modulate() -> void:
 	if selected or is_current_actor:
-		modulate = Color(1.25, 1.15, 0.85)
+		modulate = Color(1.06, 1.04, 0.98)
 	elif targetable:
-		# 淺色可選目標：柔和亮黃，不搶行動者高光
-		modulate = Color(1.18, 1.16, 1.05)
+		modulate = Color(1.12, 1.06, 0.98)
 	elif move_dest:
-		modulate = Color(0.85, 1.25, 0.95)
+		modulate = Color(0.96, 1.08, 1.04)
 	else:
 		modulate = Color.WHITE
 

@@ -3,7 +3,7 @@ extends RefCounted
 ## 站位／射程合法性：欄距 + 排位規則。
 
 
-## 左右半場欄距：前排↔前排=1，前排↔後排=2，後排↔後排=3。
+## 欄距＝|Δx|。我 2 欄＋敵 3 欄時，前排↔敵最前＝1，我後排↔敵最後可達 4。
 static func column_span(a: Combatant, b: Combatant) -> int:
 	return absi(a.grid_x - b.grid_x)
 

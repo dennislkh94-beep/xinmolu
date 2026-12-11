@@ -3,6 +3,7 @@ extends SceneTree
 
 const PASS := "PASS"
 const FAIL := "FAIL"
+const BattlefieldLayoutScript := preload("res://scripts/battlefield_layout.gd")
 
 
 func _init() -> void:
@@ -22,13 +23,17 @@ func _init() -> void:
 	failures += _test_battle_end_when_side_wiped()
 	failures += _test_campaign_has_three_stages()
 	failures += _test_speed_initiative_order()
-	failures += _test_sacrifice_self_blood_and_once()
+	failures += _test_sacrifice_bound_package_and_once()
 	failures += _test_force_sacrifice_chance_bounds()
 	failures += _test_force_sacrifice_tiers()
-	failures += _test_alchemy_dao_regen_and_pill()
+	failures += _test_alchemy_bound_regen_and_pill()
 	failures += _test_sacrifice_exclude_next_stage()
+	failures += _test_sacrifice_cannot_target_self()
+	failures += _test_voluntary_offer_gate_and_refuse()
 	failures += _test_enemy_crit_adds_heart_demon()
-	failures += _test_frontier_push_after_empty_round()
+	failures += _test_frontier_push_when_front_empty()
+	failures += _test_battlefield_layout_no_overlap_after_push()
+	failures += _test_combat_feedback_constants()
 	failures += _test_default_party_positions()
 	failures += _test_enemy_can_target_allies()
 	failures += _test_enemy_ai_not_only_alchemy()
@@ -38,6 +43,8 @@ func _init() -> void:
 	failures += _test_full_auto_skirmish()
 	failures += _test_telemetry_disabled_under_headless_by_default()
 	failures += _test_telemetry_write_smoke_when_enabled()
+	failures += _test_grid_is_two_by_three_halves()
+	failures += _test_karma_tiers_and_combat_mods()
 
 	if failures == 0:
 		print("ALL_TESTS_PASSED")
@@ -261,7 +268,7 @@ func _test_speed_initiative_order() -> int:
 	return _expect(first != null and first.id == "ally_sword", "speed_initiative_order")
 
 
-func _test_sacrifice_self_blood_and_once() -> int:
+func _test_sacrifice_bound_package_and_once() -> int:
 	var state := BattleState.new(11)
 	var body := Combatant.new("ally_body", "墨淵", Combatant.CombatSide.ALLY, 0, 1, {
 		"dao_path": Combatant.DAO_BODY, "max_hp": 120, "attack_power": 20, "defense": 8,
@@ -278,31 +285,23 @@ func _test_sacrifice_self_blood_and_once() -> int:
 	state.add_combatant(sword)
 	state.add_combatant(enemy)
 	state.begin_battle()
-	var before_hp: int = enemy.hp
-	var r: Dictionary = state.perform_sacrifice_success(
-		body, body, Combatant.RITE_BLOOD, enemy, true
+	# 按鈕獻祭他人：體祭雙段
+	var r: Dictionary = state.perform_sacrifice_success(sword, body, enemy, false)
+	var ok_dead: bool = bool(r["ok"]) and (not body.is_alive()) and state.sacrifice_done
+	var ok_ward: bool = sword.has_status(Combatant.STATUS_WARD)
+	var ok_linger: bool = (
+		sword.max_hp >= 85 + Combatant.SAC_BODY_LINGER_MAX_HP
+		and sword.defense >= 3 + Combatant.SAC_BODY_LINGER_DEF
 	)
-	var expected_raw: int = int(floor(120.0 * 0.55)) + 20
-	var expected_dmg: int = maxi(1, expected_raw - 5)
-	var ok_dmg: bool = bool(r["ok"]) and enemy.hp == before_hp - expected_dmg
-	var ok_dead: bool = not body.is_alive() and state.sacrifice_done
-	var spike_delta: int = int(r.get("spike", 999))
-	var ok_spike: bool = (
-		spike_delta >= Combatant.SACRIFICE_SELF_WITNESS_DEMON_MIN
-		and spike_delta <= Combatant.SACRIFICE_SELF_WITNESS_DEMON_MAX
-		and sword.heart_demon == clampi(4 + spike_delta, 0, sword.max_heart_demon)
-	)
-	var r2: Dictionary = state.perform_sacrifice_success(
-		sword, sword, Combatant.RITE_DAO, null, true
-	)
+	var ok_spike: bool = int(r.get("spike", -1)) == Combatant.SACRIFICE_FORCE_OK_DEMON_SPIKE
+	var r2: Dictionary = state.perform_sacrifice_success(sword, sword, null, false)
 	var ok_once: bool = not bool(r2["ok"])
-	return _expect(ok_dmg and ok_dead and ok_spike and ok_once, "sacrifice_self_blood_once")
+	return _expect(ok_dead and ok_ward and ok_linger and ok_spike and ok_once, "sacrifice_bound_package_once")
 
 
 func _test_force_sacrifice_tiers() -> int:
 	var ok: bool = (
-		BattleState.force_sacrifice_tier(1.0) == "必定成功"
-		and BattleState.force_sacrifice_tier(0.80) == "極高"
+		BattleState.force_sacrifice_tier(0.80) == "極高"
 		and BattleState.force_sacrifice_tier(0.65) == "高"
 		and BattleState.force_sacrifice_tier(0.50) == "中"
 		and BattleState.force_sacrifice_tier(0.35) == "低"
@@ -319,7 +318,7 @@ func _test_force_sacrifice_tiers() -> int:
 	state.add_combatant(victim)
 	var self_p: Dictionary = state.sacrifice_success_preview(actor, actor)
 	var force_p: Dictionary = state.sacrifice_success_preview(actor, victim)
-	ok = ok and str(self_p.get("tier", "")) == "必定成功" and str(force_p.get("tier", "")) != ""
+	ok = ok and bool(self_p.get("valid", true)) == false and bool(force_p.get("valid", false)) == true
 	return _expect(ok, "force_sacrifice_tiers")
 
 
@@ -350,7 +349,7 @@ func _test_force_sacrifice_chance_bounds() -> int:
 	return _expect(ok_low and ok_high and ok_cap, "force_sacrifice_chance_bounds")
 
 
-func _test_alchemy_dao_regen_and_pill() -> int:
+func _test_alchemy_bound_regen_and_pill() -> int:
 	var state := BattleState.new(5)
 	var alch := Combatant.new("ally_alchemy", "苦葵", Combatant.CombatSide.ALLY, 1, 2, {
 		"dao_path": Combatant.DAO_ALCHEMY, "max_hp": 90, "attack_power": 14, "defense": 4,
@@ -367,21 +366,120 @@ func _test_alchemy_dao_regen_and_pill() -> int:
 	state.add_combatant(body)
 	state.add_combatant(enemy)
 	state.begin_battle()
-	var r: Dictionary = state.perform_sacrifice_success(
-		alch, alch, Combatant.RITE_DAO, null, true
-	)
-	var ok_mods: bool = bool(r["ok"]) and state.end_turn_hp_regen == Combatant.ALCHEMY_END_TURN_REGEN \
-		and state.blood_pill_charges == 1
-	# 模擬墨淵回合結束觸發回流
+	# 他人獻祭藥修 → 藥祭殘響
+	var r: Dictionary = state.perform_sacrifice_success(body, alch, null, false)
+	var ok_mods: bool = bool(r["ok"]) and state.end_turn_hp_regen == Combatant.SAC_ALCH_LINGER_REGEN \
+		and state.blood_pill_charges == 1 \
+		and is_equal_approx(state.spirit_stone_mult, Combatant.SAC_ALCH_SPIRIT_STONE_MULT)
+	var ok_heal: bool = body.hp >= 80 + Combatant.SAC_ALCH_BURST_HEAL - 1
 	state.turn_order.current = body
 	var hp_before: int = body.hp
 	state.finish_actor_turn()
-	# finish 可能進入敵回合等；至少回流應已執行
-	var ok_regen: bool = body.hp == hp_before + Combatant.ALCHEMY_END_TURN_REGEN
+	var ok_regen: bool = body.hp == hp_before + Combatant.SAC_ALCH_LINGER_REGEN
 	var pill: Dictionary = state.use_blood_pill(body, body)
 	var ok_pill: bool = bool(pill["ok"]) and state.blood_pill_charges == 0 \
 		and int(pill["healed"]) > 0
-	return _expect(ok_mods and ok_regen and ok_pill, "alchemy_dao_regen_pill")
+	return _expect(ok_mods and ok_heal and ok_regen and ok_pill, "alchemy_bound_regen_pill")
+
+
+func _test_sacrifice_cannot_target_self() -> int:
+	var state := BattleState.new(4)
+	var a := Combatant.new("a", "A", Combatant.CombatSide.ALLY, 0, 0, {
+		"dao_path": Combatant.DAO_SWORD, "max_hp": 50, "attack_power": 10,
+		"heart_demon": 0, "max_heart_demon": 100,
+	})
+	var b := Combatant.new("b", "B", Combatant.CombatSide.ALLY, 1, 0, {
+		"dao_path": Combatant.DAO_BODY, "max_hp": 50, "attack_power": 10,
+		"heart_demon": 0, "max_heart_demon": 100,
+	})
+	state.add_combatant(a)
+	state.add_combatant(b)
+	var r: Dictionary = state.perform_sacrifice_success(a, a, null, false)
+	return _expect(not bool(r["ok"]), "sacrifice_cannot_target_self")
+
+
+func _test_voluntary_offer_gate_and_refuse() -> int:
+	## 僅自身殘血、隊友健康 → 不可觸發
+	var state_solo := BattleState.new(7)
+	state_solo.encounter_is_boss = true
+	var solo_a := Combatant.new("sa", "殘", Combatant.CombatSide.ALLY, 0, 0, {
+		"dao_path": Combatant.DAO_SWORD, "max_hp": 100, "hp": 20, "attack_power": 10,
+		"heart_demon": 5, "max_heart_demon": 100, "speed": 12,
+	})
+	var solo_b := Combatant.new("sb", "健", Combatant.CombatSide.ALLY, 1, 0, {
+		"dao_path": Combatant.DAO_BODY, "max_hp": 100, "hp": 100, "attack_power": 10,
+		"heart_demon": 5, "max_heart_demon": 100, "speed": 10,
+	})
+	state_solo.add_combatant(solo_a)
+	state_solo.add_combatant(solo_b)
+	state_solo.add_combatant(Combatant.new("se", "E", Combatant.CombatSide.ENEMY, 2, 0, {
+		"max_hp": 50, "speed": 1,
+	}))
+	var ok_block_solo: bool = not state_solo.can_trigger_voluntary_offer(solo_a)
+
+	var state := BattleState.new(8)
+	state.encounter_is_boss = true
+	var a := Combatant.new("a", "A", Combatant.CombatSide.ALLY, 0, 0, {
+		"dao_path": Combatant.DAO_SWORD, "max_hp": 100, "hp": 30, "attack_power": 10,
+		"heart_demon": 10, "max_heart_demon": 100, "speed": 12,
+	})
+	var b := Combatant.new("b", "B", Combatant.CombatSide.ALLY, 1, 0, {
+		"dao_path": Combatant.DAO_BODY, "max_hp": 100, "hp": 40, "attack_power": 10,
+		"heart_demon": 20, "max_heart_demon": 100, "speed": 10,
+	})
+	var e := Combatant.new("e", "E", Combatant.CombatSide.ENEMY, 2, 0, {
+		"max_hp": 50, "speed": 1,
+	})
+	state.add_combatant(a)
+	state.add_combatant(b)
+	state.add_combatant(e)
+	var ok_gate: bool = state.can_trigger_voluntary_offer(a)
+	var atk_before: int = b.attack_power
+	var demon_before: int = b.heart_demon
+	var rr: Dictionary = state.perform_voluntary_refuse(a)
+	var ok_refuse: bool = (
+		bool(rr["ok"])
+		and state.voluntary_offer_used
+		and b.attack_power == atk_before + Combatant.VOLUNTARY_REFUSE_ATK
+		and b.heart_demon == maxi(0, demon_before - Combatant.VOLUNTARY_REFUSE_TEAM_DEMON)
+		and not state.can_trigger_voluntary_offer(b)
+	)
+	# 接受路徑：重置趟旗測英勇帳
+	var state2 := BattleState.new(9)
+	state2.encounter_is_boss = true
+	var s := Combatant.new("s", "劍", Combatant.CombatSide.ALLY, 0, 0, {
+		"dao_path": Combatant.DAO_SWORD, "max_hp": 100, "hp": 20, "attack_power": 20,
+		"heart_demon": 5, "max_heart_demon": 100,
+	})
+	var t := Combatant.new("t", "體", Combatant.CombatSide.ALLY, 1, 0, {
+		"dao_path": Combatant.DAO_BODY, "max_hp": 100, "hp": 40, "attack_power": 10,
+		"heart_demon": 8, "max_heart_demon": 100,
+	})
+	var foe := Combatant.new("f", "敵", Combatant.CombatSide.ENEMY, 2, 0, {
+		"max_hp": 80, "defense": 0, "speed": 1,
+	})
+	state2.add_combatant(s)
+	state2.add_combatant(t)
+	state2.add_combatant(foe)
+	var demon_t_before: int = t.heart_demon
+	var atk_t_before: int = t.attack_power
+	var acc: Dictionary = state2.perform_sacrifice_success(s, s, foe, true)
+	var spike: int = int(acc.get("spike", 999))
+	var ok_accept: bool = (
+		bool(acc["ok"])
+		and state2.voluntary_offer_used
+		and (not s.is_alive())
+		and spike == -Combatant.VOLUNTARY_ACCEPT_TEAM_DEMON
+		and t.heart_demon == maxi(0, demon_t_before - Combatant.VOLUNTARY_ACCEPT_TEAM_DEMON)
+		and t.attack_power == atk_t_before + Combatant.VOL_SWORD_LINGER_ATK
+		and foe.hp < 80
+	)
+	## 溢價：自願劍殘響攻+2，高於按鈕獻祭攻+1
+	var ok_premium: bool = Combatant.VOL_SWORD_LINGER_ATK > Combatant.SAC_SWORD_LINGER_ATK
+	return _expect(
+		ok_block_solo and ok_gate and ok_refuse and ok_accept and ok_premium,
+		"voluntary_offer_gate_refuse"
+	)
 
 
 func _test_sacrifice_exclude_next_stage() -> int:
@@ -416,28 +514,71 @@ func _test_enemy_crit_adds_heart_demon() -> int:
 	return _expect(ok, "enemy_crit_adds_heart_demon")
 
 
-func _test_frontier_push_after_empty_round() -> int:
+func _test_frontier_push_when_front_empty() -> int:
 	var state := BattleState.new(4)
 	var ally := Combatant.new("a", "A", Combatant.CombatSide.ALLY, 1, 0, {
 		"max_hp": 80, "heart_demon": 9, "max_heart_demon": 20, "speed": 20, "attack_power": 10,
 	})
-	# 敵只在後欄，最左敵欄(2)整回合空
+	## 敵在欄 3：當下首列(2)空 → 可推；推後敵恰在新首列 → 同回合再推應失敗（每回合最多一欄／首列有人）
 	var enemy := Combatant.new("e", "E", Combatant.CombatSide.ENEMY, 3, 0, {
 		"max_hp": 40, "attack_power": 5, "defense": 0, "speed": 1, "dodge_chance": 0.0,
 	})
 	state.add_combatant(ally)
 	state.add_combatant(enemy)
 	state.begin_battle()
-	state._front_col_had_enemy_this_round = false
 	var before_demon: int = ally.heart_demon
 	var r: Dictionary = state.try_push_frontier()
 	var ok_push: bool = bool(r.get("pushed", false)) and state.ally_max_x == 2 and state.enemy_min_x == 3
 	var ok_relief: bool = ally.heart_demon == before_demon - Combatant.FRONTIER_PUSH_HEART_RELIEF
-	# 若前線曾有敵，不可再推
-	state._front_col_had_enemy_this_round = true
 	var r2: Dictionary = state.try_push_frontier()
-	var ok_block: bool = not bool(r2.get("pushed", false))
-	return _expect(ok_push and ok_relief and ok_block, "frontier_push_empty_round")
+	var ok_block: bool = not bool(r2.get("pushed", false)) and state.has_living_enemy_on_front_column()
+	## 首列空且敵在更後：可再推一欄（模擬下一回合末）
+	enemy.grid_x = 4
+	var r3: Dictionary = state.try_push_frontier()
+	var ok_second: bool = bool(r3.get("pushed", false)) and state.enemy_min_x == 4
+	return _expect(ok_push and ok_relief and ok_block and ok_second, "frontier_push_when_front_empty")
+
+
+func _test_battlefield_layout_no_overlap_after_push() -> int:
+	## 前推後（3+1）分隔線應右移；同行格不得水平重疊（否則空格蓋住角色）
+	var ok: bool = true
+	for split in [BattleState.ENEMY_MIN_X, BattleState.ENEMY_MIN_X + 1]:
+		var layout: Dictionary = BattlefieldLayoutScript.compute(800.0, 280.0, split)
+		var mid_x: float = float(layout.get("mid_x", 0.0))
+		var expect_mid: float = 16.0 + (800.0 - 32.0) * float(split) / float(BattleState.GRID_W)
+		ok = ok and is_equal_approx(mid_x, expect_mid)
+		ok = ok and int(layout.get("ally_cols", -1)) == split
+		ok = ok and int(layout.get("enemy_cols", -1)) == BattleState.GRID_W - split
+		var cells: Dictionary = layout.get("cells", {}) as Dictionary
+		for y in range(BattleState.GRID_H):
+			var row: Array[Rect2] = []
+			for x in range(BattleState.GRID_W):
+				row.append(cells[Vector2i(x, y)] as Rect2)
+			row.sort_custom(func(a: Rect2, b: Rect2) -> bool: return a.position.x < b.position.x)
+			for i in range(row.size() - 1):
+				var a: Rect2 = row[i]
+				var b: Rect2 = row[i + 1]
+				ok = ok and a.end.x <= b.position.x + 0.05
+				ok = ok and a.size.x > 8.0 and b.size.x > 8.0
+	return _expect(ok, "battlefield_layout_no_overlap_after_push")
+
+
+func _test_combat_feedback_constants() -> int:
+	## 確保 v0 手感腳本可載入；shutdown 會把 time_scale 拉回 1
+	var script: GDScript = load("res://scripts/combat_feedback.gd") as GDScript
+	var ok: bool = script != null
+	var consts: Dictionary = script.get_script_constant_map() if script else {}
+	ok = ok and is_equal_approx(float(consts.get("CRIT_HIT_STOP_SEC", -1.0)), 0.018)
+	ok = ok and float(consts.get("SHAKE_STRENGTH", 0.0)) > 0.5 \
+		and float(consts.get("SHAKE_STRENGTH", 0.0)) < 0.9
+	var fx: Node = script.new() as Node
+	ok = ok and fx != null
+	Engine.time_scale = 0.5
+	if fx.has_method("shutdown"):
+		fx.call("shutdown")
+	ok = ok and is_equal_approx(Engine.time_scale, 1.0)
+	fx.free()
+	return _expect(ok, "combat_feedback_constants")
 
 
 func _test_default_party_positions() -> int:
@@ -674,3 +815,79 @@ func _test_telemetry_write_smoke_when_enabled() -> int:
 		dir.remove(smoke_name)
 	telem.free()
 	return _expect(ok_file and ok_content, "telemetry_write_smoke")
+
+
+func _test_grid_is_two_by_three_halves() -> int:
+	## 方案 B：我 2×3＋敵 3×3（總寬 5、高 3）
+	var ok_size: bool = BattleState.GRID_W == 5 and BattleState.GRID_H == 3 \
+		and BattleState.ALLY_MAX_X == 1 and BattleState.ENEMY_MIN_X == 2
+	var state := BattleState.make_demo_battle(11)
+	var by_id: Dictionary = {}
+	for c in state.combatants:
+		by_id[c.id] = c
+	var ok_party: bool = (
+		by_id.has("ally_sword") and by_id.has("ally_body") and by_id.has("ally_alchemy")
+		and by_id["ally_body"].grid_y == 2
+		and by_id["ally_body"].grid_y < BattleState.GRID_H
+		and by_id["ally_sword"].grid_x <= BattleState.ALLY_MAX_X
+	)
+	var ok_enemy_in: bool = true
+	for c in state.combatants:
+		if c.grid_y < 0 or c.grid_y >= BattleState.GRID_H:
+			ok_enemy_in = false
+			break
+		if not c.is_ally() and c.grid_x < BattleState.ENEMY_MIN_X:
+			ok_enemy_in = false
+			break
+	return _expect(ok_size and ok_party and ok_enemy_in, "grid_2x3_plus_3x3")
+
+
+func _test_karma_tiers_and_combat_mods() -> int:
+	var ok_bounds: bool = (
+		BattleState.karma_tier_from_value(0) == 0
+		and BattleState.karma_tier_from_value(24) == 0
+		and BattleState.karma_tier_from_value(25) == 1
+		and BattleState.karma_tier_from_value(50) == 2
+		and BattleState.karma_tier_from_value(75) == 3
+		and BattleState.karma_tier_name(2) == "沉淪"
+	)
+	var state := BattleState.new(9)
+	var a := Combatant.new("a", "甲", Combatant.CombatSide.ALLY, 0, 0, {
+		"max_hp": 50, "heart_demon": 80, "max_heart_demon": 100,
+		"crit_chance": 0.0, "attack_power": 10, "defense": 0,
+	})
+	var b := Combatant.new("b", "乙", Combatant.CombatSide.ALLY, 1, 0, {
+		"max_hp": 50, "heart_demon": 80, "max_heart_demon": 100,
+	})
+	var e := Combatant.new("e", "敵", Combatant.CombatSide.ENEMY, 2, 0, {
+		"max_hp": 100, "attack_power": 10, "defense": 0,
+		"dodge_chance": 0.0, "crit_chance": 0.0, "crit_multiplier": 2.0,
+	})
+	state.add_combatant(a)
+	state.add_combatant(b)
+	state.add_combatant(e)
+	state.lock_karma_tier(false)
+	var ok_lock: bool = state.karma_value == 80 and state.karma_tier == 3
+	var mods: Dictionary = state.karma_mods()
+	var ok_mods: bool = (
+		is_equal_approx(float(mods["ally_crit_bonus"]), 0.12)
+		and is_equal_approx(float(mods["enemy_crit_bonus"]), BattleState.KARMA_ENEMY_CRIT_BONUS)
+		and is_equal_approx(float(mods["enemy_damage_mult"]), BattleState.KARMA_ENEMY_DAMAGE_MULT)
+		and is_equal_approx(state.karma_breathe_relief_mult(), BattleState.KARMA_BREATHE_RELIEF_MULT)
+	)
+	var relieved: int = a.breathe(state.karma_breathe_relief_mult())
+	var expect_relief: int = maxi(
+		1, int(floor(float(Combatant.BREATHE_HEART_DEMON_RELIEF) * BattleState.KARMA_BREATHE_RELIEF_MULT))
+	)
+	var ok_breathe: bool = relieved == expect_relief
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 1
+	e.hp = 100
+	var r: Dictionary = CombatMath.resolve_attack(rng, e, a, null, state.karma_mods())
+	var base_wo_karma: int = maxi(1, e.attack_power - a.defense)
+	var expect_dmg: int = maxi(1, int(round(float(base_wo_karma) * BattleState.KARMA_ENEMY_DAMAGE_MULT)))
+	var ok_enemy_dmg: bool = int(r["damage_dealt"]) == expect_dmg
+	return _expect(
+		ok_bounds and ok_lock and ok_mods and ok_breathe and ok_enemy_dmg,
+		"karma_tiers_combat_mods"
+	)

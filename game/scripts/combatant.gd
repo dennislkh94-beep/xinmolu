@@ -49,13 +49,16 @@ const DEATH_RETURN_DODGE_MULT: float = 0.5
 const DEATH_RETURN_CRIT_MULT: float = 0.5
 const DEATH_RETURN_HEART_DEMON: int = 60
 
-## —— 獻祭常數（見 docs/STYLE_CHECK.md）——
+## —— 獻祭／自願殉隊（見 docs/style/COMBAT.md、COMBAT_MATH §6b–§6e）——
+const RITE_BOUND := "bound"
+## 相容舊測試／遙測字串
 const RITE_BLOOD := "blood"
 const RITE_DAO := "dao"
-## 自願獻祭：隊友心魔變動區間（可為負＝受鼓舞減輕）；每人獨立擲一次。
-const SACRIFICE_SELF_WITNESS_DEMON_MIN: int = -4
-const SACRIFICE_SELF_WITNESS_DEMON_MAX: int = 2
-## （舊常數別名；測試／文件過渡用，實際自願改走區間。）
+## 接受自願殉隊：生還者心魔固定減量（英勇帳；正數＝減心魔）
+const VOLUNTARY_ACCEPT_TEAM_DEMON: int = 3
+## 舊區間常數保留給相容測試／文案遷移（已廢隨機）
+const SACRIFICE_SELF_WITNESS_DEMON_MIN: int = -3
+const SACRIFICE_SELF_WITNESS_DEMON_MAX: int = -3
 const SACRIFICE_SELF_DEMON_SPIKE: int = 0
 const SACRIFICE_FORCE_OK_DEMON_SPIKE: int = 6
 const SACRIFICE_FORCE_FAIL_ACTOR_DEMON: int = 8
@@ -66,6 +69,40 @@ const SACRIFICE_FORCE_VICTIM_WEIGHT: float = 0.20
 const SACRIFICE_FORCE_ALCHEMY_PENALTY: float = 0.10
 const SACRIFICE_FORCE_CHANCE_MIN: float = 0.15
 const SACRIFICE_FORCE_CHANCE_MAX: float = 0.85
+## 自願問詢門檻
+const VOLUNTARY_HP_SELF_RATIO: float = 0.40
+const VOLUNTARY_HP_PARTY_AVG_RATIO: float = 0.50
+const VOLUNTARY_HEART_DEMON_MAX: int = 35
+const VOLUNTARY_REFUSE_TEAM_DEMON: int = 2
+const VOLUNTARY_REFUSE_OFFERER_DEMON: int = 3
+const VOLUNTARY_REFUSE_ATK: int = 1
+const VOLUNTARY_REFUSE_DEF: int = 1
+## 2A 職業雙段（按鈕獻祭基準）
+const SAC_SWORD_BURST_ATK_MULT: float = 2.4
+const SAC_SWORD_LINGER_CRIT: float = 0.08
+const SAC_SWORD_LINGER_ATK: int = 1
+const SAC_SWORD_EXTRA_DEMON_GAIN: int = 2
+const SAC_BODY_WARD_FLAT: int = 2
+const SAC_BODY_WARD_TURNS: int = 2
+const SAC_BODY_LINGER_MAX_HP: int = 4
+const SAC_BODY_LINGER_DEF: int = 1
+const SAC_BODY_LINGER_SPEED: int = -2
+const SAC_ALCH_BURST_HEAL: int = 12
+const SAC_ALCH_LINGER_REGEN: int = 2
+const SAC_ALCH_SPIRIT_STONE_MULT: float = 0.8
+## B1 自願溢價（僅接受自願殉隊；按鈕獻祭仍用上表）
+const VOL_SWORD_BURST_ATK_MULT: float = 3.2
+const VOL_SWORD_LINGER_CRIT: float = 0.12
+const VOL_SWORD_LINGER_ATK: int = 2
+const VOL_SWORD_EXTRA_DEMON_GAIN: int = 2
+const VOL_BODY_WARD_FLAT: int = 3
+const VOL_BODY_WARD_TURNS: int = 3
+const VOL_BODY_LINGER_MAX_HP: int = 8
+const VOL_BODY_LINGER_DEF: int = 2
+const VOL_BODY_LINGER_SPEED: int = -2
+const VOL_ALCH_BURST_HEAL: int = 18
+const VOL_ALCH_LINGER_REGEN: int = 4
+const VOL_ALCH_SPIRIT_STONE_MULT: float = 0.8
 const ALCHEMY_END_TURN_REGEN: int = 2
 const ALCHEMY_BLOOD_PILL_HEAL: int = 9
 const ALCHEMY_BLOOD_BURST_HEAL: int = 4
@@ -84,6 +121,7 @@ const STATUS_BREAK := "break"
 const STATUS_COUNTERSHOCK := "countershock"
 const STATUS_WINDUP := "windup"
 const STATUS_EXHAUST := "exhaust"
+const STATUS_WARD := "ward"
 const VULNERABLE_DAMAGE_BONUS: float = 0.25
 const FOCUS_DAMAGE_BONUS: float = 0.35
 const BREAK_OUTGOING_PENALTY: float = 0.25
@@ -112,6 +150,9 @@ var heart_demon: int = 0
 var max_heart_demon: int = 100
 ## 是否處於入魔負面狀態（非單回合抽取）。
 var possessed: bool = false
+## 本趟秘境曾入魔／曾澄明解除（結算三態用）。
+var ever_possessed_this_trip: bool = false
+var clarity_cleared_this_trip: bool = false
 ## 本回合入魔抽取結果（回合結束清空）。
 var turn_affliction: String = ""
 var attack_power: int = 20
@@ -123,6 +164,8 @@ var speed: int = 10
 var skills: Array[SkillData] = []
 ## 狀態：{id, turns, stacks, value}
 var statuses: Array[Dictionary] = []
+## 劍祭殘響：攻擊命中額外心魔
+var extra_attack_heart_demon: int = 0
 
 
 func _init(
@@ -206,7 +249,12 @@ func uses_heart_demon() -> bool:
 
 
 func apply_damage(amount: int) -> int:
-	var dealt: int = clampi(amount, 0, hp)
+	var raw: int = maxi(0, amount)
+	if has_status(STATUS_WARD):
+		var ward: Variant = get_status(STATUS_WARD)
+		var flat: int = int(ward.get("value", SAC_BODY_WARD_FLAT)) if ward != null else SAC_BODY_WARD_FLAT
+		raw = maxi(0, raw - flat)
+	var dealt: int = clampi(raw, 0, hp)
 	hp -= dealt
 	return dealt
 
@@ -235,9 +283,11 @@ func reduce_heart_demon(amount: int) -> int:
 	return before - heart_demon
 
 
-## 调息：减心魔。滿條時減量較少。
-func breathe() -> int:
+## 调息：减心魔。滿條時減量較少。`relief_mult`＜1 時為共業亂魔懲罰。
+func breathe(relief_mult: float = 1.0) -> int:
 	var amount: int = BREATHE_WHEN_FULL_RELIEF if is_heart_demon_full() else BREATHE_HEART_DEMON_RELIEF
+	if relief_mult < 1.0:
+		amount = maxi(1, int(floor(float(amount) * relief_mult))) if amount > 0 else 0
 	return reduce_heart_demon(amount)
 
 
@@ -251,6 +301,7 @@ func try_enter_possession() -> bool:
 		return false
 	if heart_demon >= POSSESSION_THRESHOLD:
 		possessed = true
+		ever_possessed_this_trip = true
 		return true
 	return false
 
@@ -267,6 +318,8 @@ func try_clear_possession_by_threshold() -> bool:
 
 
 func apply_clarity_dao_heart() -> void:
+	if possessed:
+		clarity_cleared_this_trip = true
 	heart_demon = mini(POSSESSION_CLARITY_SET_TO, max_heart_demon)
 	possessed = false
 	turn_affliction = ""
@@ -492,6 +545,10 @@ func status_labels() -> Array[Dictionary]:
 				out.append({"code": "蓄", "tip": "蓄力：下回合強技釋放"})
 			STATUS_EXHAUST:
 				out.append({"code": "脫", "tip": "脫力：本動無法行動（剩%d回）" % int(s.get("turns", 0))})
+			STATUS_WARD:
+				out.append({"code": "衛", "tip": "減傷盾：受擊−%d（剩%d回）" % [
+					int(s.get("value", SAC_BODY_WARD_FLAT)), int(s.get("turns", 0)),
+				]})
 	if has_windup_pending() and not has_status(STATUS_WINDUP):
 		out.append({"code": "蓄", "tip": "蓄力：下回合強技釋放"})
 	return out

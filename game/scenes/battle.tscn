@@ -18,7 +18,7 @@ anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
-color = Color(0.08, 0.06, 0.05, 1)
+color = Color(0.902, 0.882, 0.839, 1)
 
 [node name="Margin" type="MarginContainer" parent="."]
 layout_mode = 1
@@ -55,7 +55,7 @@ size_flags_horizontal = 0
 size_flags_vertical = 1
 theme_override_colors/font_color = Color(0.85, 0.75, 0.55, 1)
 theme_override_font_sizes/font_size = 18
-text = "心魔錄 · 秘境戰鬥"
+text = "護道錄 · 秘境戰鬥"
 vertical_alignment = 1
 
 [node name="StageLabel" type="Label" parent="Margin/VBox/Header/TitleRow"]
@@ -109,13 +109,11 @@ theme_override_font_sizes/font_size = 12
 text = "速度序："
 vertical_alignment = 1
 
-[node name="Battlefield" type="GridContainer" parent="Margin/VBox"]
+[node name="Battlefield" type="Control" parent="Margin/VBox"]
 custom_minimum_size = Vector2(0, 280)
 layout_mode = 2
 size_flags_vertical = 3
-theme_override_constants/h_separation = 4
-theme_override_constants/v_separation = 4
-columns = 4
+clip_contents = true
 
 [node name="SkillPanel" type="PanelContainer" parent="Margin/VBox"]
 custom_minimum_size = Vector2(0, 128)
@@ -208,27 +206,28 @@ theme_override_constants/v_separation = 3
 columns = 5
 
 [node name="OtherActions" type="VBoxContainer" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox"]
-custom_minimum_size = Vector2(152, 0)
+custom_minimum_size = Vector2(168, 0)
 layout_mode = 2
 size_flags_horizontal = 0
 size_flags_vertical = 3
-theme_override_constants/separation = 6
-alignment = 1
-
-[node name="MoveButton" type="Button" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions"]
-custom_minimum_size = Vector2(152, 26)
-layout_mode = 2
-text = "移動（一格）"
-
-[node name="SkipButton" type="Button" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions"]
-custom_minimum_size = Vector2(152, 26)
-layout_mode = 2
-text = "調息（壓魔＋守勢）"
+theme_override_constants/separation = 8
+alignment = 0
 
 [node name="SacrificeButton" type="Button" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions"]
-custom_minimum_size = Vector2(152, 26)
+custom_minimum_size = Vector2(168, 64)
 layout_mode = 2
+size_flags_vertical = 0
 text = "獻祭"
+
+[node name="MoveButton" type="Button" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions"]
+custom_minimum_size = Vector2(168, 28)
+layout_mode = 2
+text = "移動"
+
+[node name="SkipButton" type="Button" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions"]
+custom_minimum_size = Vector2(168, 28)
+layout_mode = 2
+text = "調息"
 
 [node name="Bottom" type="HBoxContainer" parent="Margin/VBox"]
 custom_minimum_size = Vector2(0, 140)

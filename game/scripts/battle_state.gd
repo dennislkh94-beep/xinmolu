@@ -1,11 +1,19 @@
 class_name BattleState
 extends RefCounted
-## 4×4 戰場：射程站位、速度序、心魔走火、敵 AI 評分、勝負判定。
+## 2×3＋3×3 戰場：左我方 2 欄、右敵方 3 欄（總寬 5、高 3）；射程站位、速度序、心魔走火、共業、敵 AI、勝負判定。
 
-const GRID_W: int = 4
-const GRID_H: int = 4
+const GRID_W: int = 5
+const GRID_H: int = 3
 const ALLY_MAX_X: int = 1
-const ENEMY_MIN_X: int = 2
+const ENEMY_MIN_X: int = 2 ## 敵佔欄 2–4；出征／戰鬥上限 4 人（見 GameSession）
+
+## 共業（見 docs/COMBAT_MATH.md §11）
+const KARMA_ALLY_CRIT_PER_TIER: float = 0.04
+const KARMA_ENEMY_CRIT_BONUS: float = 0.03
+const KARMA_ENEMY_DAMAGE_MULT: float = 1.06
+const KARMA_BREATHE_RELIEF_MULT: float = 0.6
+const KARMA_TIER_TRANSITION_SEC: float = 0.4
+const KARMA_TIER_NAMES: PackedStringArray = ["清平", "動搖", "沉淪", "亂魔"]
 
 var combatants: Array[Combatant] = []
 var rng: RandomNumberGenerator = RandomNumberGenerator.new()
@@ -18,11 +26,9 @@ var encounter_id: String = ""
 var encounter_title: String = ""
 var encounter_is_boss: bool = false
 
-## 動態半場界線（可因敵前線整回合空置而前推）。
+## 動態半場界線（回合末：敵當下首列無人則前推一欄）。
 var ally_max_x: int = ALLY_MAX_X
 var enemy_min_x: int = ENEMY_MIN_X
-## 本大回合敵「最左列」是否曾有敵人（有則不可前推）。
-var _front_col_had_enemy_this_round: bool = false
 
 ## 探險級獻祭殘響（由 Controller 帶入／寫回）。
 var sacrifice_done: bool = false
@@ -32,8 +38,20 @@ var blood_pill_charges: int = 0
 var sacrificed_victim_id: String = ""
 var sacrificed_rite: String = ""
 var sacrificed_dao: String = ""
+## 本趟自願殉隊問詢是否已用過（接或拒）。
+var voluntary_offer_used: bool = false
+## 本場已問過自願的角色 id。
+var voluntary_asked_ids: Dictionary = {}
+## 藥祭殘響：靈石結算倍率（1＝無懲罰）。
+var spirit_stone_mult: float = 1.0
 ## UI 飄字：持續傷害等（{unit_id, kind, damage, stacks}）
 var pending_float: Dictionary = {}
+
+## 共業：顯示用即時平均；檔位／戰鬥修正僅回合末（與開場）鎖定。
+var karma_value: int = 0
+var karma_tier: int = 0
+var karma_prev_tier: int = 0
+var karma_tier_just_changed: bool = false
 
 var turn_index: int:
 	get:
@@ -86,16 +104,9 @@ func has_living_enemy_on_front_column() -> bool:
 	return false
 
 
-func _mark_front_column_presence() -> void:
-	if has_living_enemy_on_front_column():
-		_front_col_had_enemy_this_round = true
-
-
-## 敵最左列整回合空置 → 我方界線前推一列，全員心魔減量。最多推到敵僅餘一欄。
+## 回合末：敵當下首列無人 → 界線前推一欄（每回合最多一次呼叫＝最多一欄）；全員心魔減量。最多推到敵僅餘一欄。
 func try_push_frontier() -> Dictionary:
 	var result: Dictionary = {"pushed": false, "log": ""}
-	if _front_col_had_enemy_this_round:
-		return result
 	if has_living_enemy_on_front_column():
 		return result
 	if enemy_min_x >= GRID_W - 1:
@@ -111,7 +122,7 @@ func try_push_frontier() -> Dictionary:
 	result["ally_max_x"] = ally_max_x
 	result["enemy_min_x"] = enemy_min_x
 	var relief_txt: String = "、".join(relieved_names) if not relieved_names.is_empty() else "無心魔可消"
-	result["log"] = "敵前線空置一整回——我方界線前推至欄%d（敵起欄%d）。心魔消退：%s。" % [
+	result["log"] = "敵前線清空——我方界線前推至欄%d（敵起欄%d）。心魔消退：%s。" % [
 		ally_max_x, enemy_min_x, relief_txt,
 	]
 	append_log(str(result["log"]))
@@ -191,6 +202,7 @@ func check_battle_end() -> bool:
 
 
 func begin_battle() -> void:
+	lock_karma_tier(true)
 	phase_machine.change(BattlePhase.Phase.ROUND_START)
 	_enter_round_start()
 
@@ -199,11 +211,71 @@ func begin_round() -> void:
 	_enter_round_start()
 
 
+func compute_karma_value() -> int:
+	var living_allies: Array[Combatant] = living(Combatant.CombatSide.ALLY)
+	if living_allies.is_empty():
+		return karma_value
+	var sum: int = 0
+	for c in living_allies:
+		sum += c.heart_demon
+	return int(round(float(sum) / float(living_allies.size())))
+
+
+func refresh_karma_preview() -> int:
+	karma_value = compute_karma_value()
+	return karma_value
+
+
+static func karma_tier_from_value(value: int) -> int:
+	var v: int = clampi(value, 0, 100)
+	if v <= 24:
+		return 0
+	if v <= 49:
+		return 1
+	if v <= 74:
+		return 2
+	return 3
+
+
+static func karma_tier_name(tier: int) -> String:
+	var t: int = clampi(tier, 0, KARMA_TIER_NAMES.size() - 1)
+	return str(KARMA_TIER_NAMES[t])
+
+
+func lock_karma_tier(announce: bool = true) -> void:
+	refresh_karma_preview()
+	var new_tier: int = karma_tier_from_value(karma_value)
+	karma_tier_just_changed = new_tier != karma_tier
+	karma_prev_tier = karma_tier
+	karma_tier = new_tier
+	if announce:
+		append_log("共業 %d · %s" % [karma_value, karma_tier_name(karma_tier)])
+
+
+func karma_mods() -> Dictionary:
+	return {
+		"ally_crit_bonus": float(karma_tier) * KARMA_ALLY_CRIT_PER_TIER,
+		"enemy_crit_bonus": KARMA_ENEMY_CRIT_BONUS if karma_tier >= 1 else 0.0,
+		"enemy_damage_mult": KARMA_ENEMY_DAMAGE_MULT if karma_tier >= 2 else 1.0,
+	}
+
+
+func karma_breathe_relief_mult() -> float:
+	return KARMA_BREATHE_RELIEF_MULT if karma_tier >= 3 else 1.0
+
+
+func possessed_ally_count() -> int:
+	var n: int = 0
+	for c in living(Combatant.CombatSide.ALLY):
+		if c.possessed:
+			n += 1
+	return n
+
+
 func _enter_round_start() -> void:
 	if is_ended():
 		return
 	phase_machine.change(BattlePhase.Phase.ROUND_START)
-	_front_col_had_enemy_this_round = has_living_enemy_on_front_column()
 	turn_order.build_queue(all_living())
 	append_log("--- 第 %d 回合 · 速度序：%s ---" % [round_index, turn_order.order_label(false)])
 	_enter_turn_start()
@@ -213,7 +285,6 @@ func _enter_turn_start() -> void:
 	if is_ended():
 		return
 	phase_machine.change(BattlePhase.Phase.TURN_START)
-	_mark_front_column_presence()
 	var actor: Combatant = turn_order.pop_next()
 	if actor == null:
 		_enter_round_end()
@@ -261,8 +332,8 @@ func _enter_round_end() -> void:
 	if is_ended():
 		return
 	phase_machine.change(BattlePhase.Phase.ROUND_END)
-	_mark_front_column_presence()
 	try_push_frontier()
+	lock_karma_tier(true)
 	append_log("--- 第 %d 回合結束 ---" % round_index)
 	round_index += 1
 	_enter_round_start()
@@ -282,7 +353,6 @@ func finish_actor_turn() -> void:
 		ending.tick_status_end_of_turn()
 		ending.clear_turn_affliction()
 		ending.try_clear_possession_by_threshold()
-	_mark_front_column_presence()
 	phase_machine.change(BattlePhase.Phase.TURN_END)
 	if check_battle_end():
 		return
@@ -317,21 +387,18 @@ func perform_skill(
 		return _begin_windup(caster, target, sd)
 	if sd != null and sd.target_type == SkillData.TargetType.ALLY_COLUMN and sd.is_heal():
 		var result: Dictionary = _perform_column_heal(caster, target, sd)
-		_mark_front_column_presence()
 		check_battle_end()
 		return result
 	if sd != null and sd.target_type == SkillData.TargetType.ENEMY_ROW:
 		var row_r: Dictionary = _perform_row_attack(caster, target, sd)
 		_after_skill_side_effects(caster, sd)
-		_mark_front_column_presence()
 		check_battle_end()
 		return row_r
 	if sd != null and sd.is_self_cast():
 		target = caster
-	var result2: Dictionary = CombatMath.resolve_skill(rng, caster, target, skill)
+	var result2: Dictionary = CombatMath.resolve_skill(rng, caster, target, skill, karma_mods())
 	append_log(str(result2.get("log", "")))
 	_after_skill_side_effects(caster, sd)
-	_mark_front_column_presence()
 	check_battle_end()
 	return result2
 
@@ -411,7 +478,7 @@ func _perform_row_attack(caster: Combatant, _anchor: Combatant, skill: SkillData
 	var total: int = 0
 	var any_crit: bool = false
 	for f in foes:
-		var one: Dictionary = CombatMath.resolve_attack(rng, caster, f, skill)
+		var one: Dictionary = CombatMath.resolve_attack(rng, caster, f, skill, karma_mods())
 		# 群體只讓第一段吃心魔增量；後續清零重複加魔——簡化：只對第一目標走完整 resolve，其餘手動傷
 		total += int(one.get("damage_dealt", 0))
 		if bool(one.get("crit", false)):
@@ -429,7 +496,11 @@ func _perform_row_attack(caster: Combatant, _anchor: Combatant, skill: SkillData
 
 func _perform_column_heal(caster: Combatant, anchor: Combatant, skill: SkillData) -> Dictionary:
 	var result: Dictionary = {
-		"ok": true, "healed_total": 0, "log": "",
+		"ok": true,
+		"healed_total": 0,
+		"support": true,
+		"heal_fx": true,
+		"log": "",
 	}
 	if caster == null or not caster.is_alive() or anchor == null or not anchor.is_alive():
 		result["ok"] = false
@@ -525,7 +596,6 @@ func perform_move(actor: Combatant, to_x: int, to_y: int) -> Dictionary:
 	else:
 		result["log"] = "%s %s至 (%d,%d)。" % [actor.display_name, dir_word, to_x, to_y]
 	append_log(str(result["log"]))
-	_mark_front_column_presence()
 	return result
 
 
@@ -540,7 +610,12 @@ func can_start_sacrifice(actor: Combatant) -> bool:
 		return false
 	if actor == null or not actor.is_alive() or not actor.is_ally():
 		return false
-	return living(Combatant.CombatSide.ALLY).size() >= 1
+	# 按鈕獻祭必須有其他隊友可牲
+	var others: int = 0
+	for c in living(Combatant.CombatSide.ALLY):
+		if c != actor:
+			others += 1
+	return others >= 1
 
 
 func force_sacrifice_chance(actor: Combatant, victim: Combatant) -> float:
@@ -552,19 +627,17 @@ func force_sacrifice_chance(actor: Combatant, victim: Combatant) -> float:
 	return clampf(p, Combatant.SACRIFICE_FORCE_CHANCE_MIN, Combatant.SACRIFICE_FORCE_CHANCE_MAX)
 
 
-## 獻祭選角懸停用：自願＝必定成功；強逼依機率落六檔之一。
+## 獻祭選角懸停：僅對他人；不可點自身。
 func sacrifice_success_preview(actor: Combatant, victim: Combatant) -> Dictionary:
 	if actor == null or victim == null:
-		return {"chance": 0.0, "tier": "極低", "is_self": false, "label": ""}
+		return {"chance": 0.0, "tier": "極低", "is_self": false, "label": "", "valid": false}
 	if victim == actor:
 		return {
-			"chance": 1.0,
-			"tier": "必定成功",
+			"chance": 0.0,
+			"tier": "不可",
 			"is_self": true,
-			"label": "成功率 100%% · 英勇犧牲（隊友心魔 %s～+%s）" % [
-				str(Combatant.SACRIFICE_SELF_WITNESS_DEMON_MIN),
-				str(Combatant.SACRIFICE_SELF_WITNESS_DEMON_MAX),
-			],
+			"valid": false,
+			"label": "不可獻祭自身——自願殉隊由條件觸發",
 		}
 	var chance: float = force_sacrifice_chance(actor, victim)
 	var tier: String = force_sacrifice_tier(chance)
@@ -572,14 +645,14 @@ func sacrifice_success_preview(actor: Combatant, victim: Combatant) -> Dictionar
 		"chance": chance,
 		"tier": tier,
 		"is_self": false,
-		"label": "成功率約 %.0f%% · %s" % [chance * 100.0, tier],
+		"valid": true,
+		"label": "成功率約 %.0f%% · %s · %s（成功：本趟退場，回城移出名冊）" % [
+			chance * 100.0, tier, describe_bound_package(victim, false),
+		],
 	}
 
 
 static func force_sacrifice_tier(chance: float) -> String:
-	## 六檔：極低／低／中／高／極高／必定成功（必定僅自願）
-	if chance >= 0.999:
-		return "必定成功"
 	if chance >= 0.72:
 		return "極高"
 	if chance >= 0.58:
@@ -599,17 +672,16 @@ func roll_force_sacrifice(actor: Combatant, victim: Combatant) -> Dictionary:
 		"ok": ok,
 		"chance": chance,
 		"roll": roll,
-		"log": "強逼擲骰：%.0f%%（擲 %.2f）→ %s" % [
+		"log": "獻祭擲骰：%.0f%%（擲 %.2f）→ %s" % [
 			chance * 100.0, roll, "成功" if ok else "失敗",
 		],
 	}
 
 
-## 強逼失敗：心魔債＋反噬，不死亡儀軌。
 func perform_force_sacrifice_fail(actor: Combatant, victim: Combatant) -> Dictionary:
 	var result: Dictionary = {"ok": false, "failed": true, "log": ""}
 	if actor == null or victim == null:
-		result["log"] = "強逼獻祭無效。"
+		result["log"] = "獻祭無效。"
 		append_log(str(result["log"]))
 		return result
 	actor.add_heart_demon(Combatant.SACRIFICE_FORCE_FAIL_ACTOR_DEMON)
@@ -617,7 +689,7 @@ func perform_force_sacrifice_fail(actor: Combatant, victim: Combatant) -> Dictio
 	var backlash: int = maxi(6, int(floor(float(actor.max_hp) * 0.08)))
 	var dealt: int = actor.apply_damage(backlash)
 	result["backlash"] = dealt
-	result["log"] = "強逼獻祭失敗——反噬。%s 心魔+%d、受傷 %d；%s 心魔+%d。" % [
+	result["log"] = "獻祭失敗——反噬。%s 心魔+%d、受傷 %d；%s 心魔+%d。" % [
 		actor.display_name, Combatant.SACRIFICE_FORCE_FAIL_ACTOR_DEMON, dealt,
 		victim.display_name, Combatant.SACRIFICE_FORCE_FAIL_VICTIM_DEMON,
 	]
@@ -626,185 +698,329 @@ func perform_force_sacrifice_fail(actor: Combatant, victim: Combatant) -> Dictio
 	return result
 
 
-func blood_rite_needs_enemy_target(victim: Combatant) -> bool:
-	if victim == null:
-		return false
-	return victim.dao_path != Combatant.DAO_ALCHEMY
-
-
-func describe_rite(victim: Combatant, rite: String) -> String:
+func describe_bound_package(victim: Combatant, is_voluntary: bool = false) -> String:
 	if victim == null:
 		return ""
+	var lines: PackedStringArray = describe_bound_package_lines(victim, is_voluntary)
+	return "；".join(lines)
+
+
+func describe_bound_package_lines(victim: Combatant, is_voluntary: bool = false) -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	if victim == null:
+		return out
 	match victim.dao_path:
-		Combatant.DAO_BODY:
-			if rite == Combatant.RITE_BLOOD:
-				return "血祭「沉骨為彈」：對敵單體高傷（無視閃避）。"
-			return "道基「鐵骸餘蔭」：生還者防+3、最大生命+20。"
 		Combatant.DAO_SWORD:
-			if rite == Combatant.RITE_BLOOD:
-				return "血祭「問心絕影」：對敵單體必中高傷。"
-			return "道基「殘鋒分刃」：生還者會心+12%、速+2、攻+3。"
+			if is_voluntary:
+				out.append("爆發：對敵重擊≈攻×%.1f" % Combatant.VOL_SWORD_BURST_ATK_MULT)
+				out.append("殘響至探索結束：會心+%.0f%%、攻+%d" % [
+					Combatant.VOL_SWORD_LINGER_CRIT * 100.0, Combatant.VOL_SWORD_LINGER_ATK,
+				])
+				out.append("不潔：攻擊灌魔+%d" % Combatant.VOL_SWORD_EXTRA_DEMON_GAIN)
+			else:
+				out.append("爆發：對敵重擊≈攻×%.1f" % Combatant.SAC_SWORD_BURST_ATK_MULT)
+				out.append("殘響至探索結束：會心+%.0f%%、攻+%d" % [
+					Combatant.SAC_SWORD_LINGER_CRIT * 100.0, Combatant.SAC_SWORD_LINGER_ATK,
+				])
+				out.append("不潔：攻擊灌魔+%d" % Combatant.SAC_SWORD_EXTRA_DEMON_GAIN)
+		Combatant.DAO_BODY:
+			if is_voluntary:
+				out.append("爆發：隊盾受擊−%d（%d回）" % [
+					Combatant.VOL_BODY_WARD_FLAT, Combatant.VOL_BODY_WARD_TURNS,
+				])
+				out.append("殘響至探索結束：命+%d、防+%d" % [
+					Combatant.VOL_BODY_LINGER_MAX_HP, Combatant.VOL_BODY_LINGER_DEF,
+				])
+				out.append("不潔：速%d" % Combatant.VOL_BODY_LINGER_SPEED)
+			else:
+				out.append("爆發：隊盾受擊−%d（%d回）" % [
+					Combatant.SAC_BODY_WARD_FLAT, Combatant.SAC_BODY_WARD_TURNS,
+				])
+				out.append("殘響至探索結束：命+%d、防+%d" % [
+					Combatant.SAC_BODY_LINGER_MAX_HP, Combatant.SAC_BODY_LINGER_DEF,
+				])
+				out.append("不潔：速%d" % Combatant.SAC_BODY_LINGER_SPEED)
 		Combatant.DAO_ALCHEMY:
-			if rite == Combatant.RITE_BLOOD:
-				return "血祭「焚藥蝕陣」：傷全體敵並治療生還者。"
-			return "道基「殘藥回流」：回合末回%d；每場一次血餘丹（治%d）。失去續命散以此代償。" % [
-				Combatant.ALCHEMY_END_TURN_REGEN, Combatant.ALCHEMY_BLOOD_PILL_HEAL,
-			]
+			if is_voluntary:
+				out.append("爆發：全體治療≈%d並清一層毒" % Combatant.VOL_ALCH_BURST_HEAL)
+				out.append("殘響至探索結束：每回合回流+%d、血餘丹+1／場" % Combatant.VOL_ALCH_LINGER_REGEN)
+				out.append("不潔：本趟靈石×%.0f%%" % (Combatant.VOL_ALCH_SPIRIT_STONE_MULT * 100.0))
+			else:
+				out.append("爆發：全體治療≈%d並清一層毒" % Combatant.SAC_ALCH_BURST_HEAL)
+				out.append("殘響至探索結束：每回合回流+%d、血餘丹+1／場" % Combatant.SAC_ALCH_LINGER_REGEN)
+				out.append("不潔：本趟靈石×%.0f%%" % (Combatant.SAC_ALCH_SPIRIT_STONE_MULT * 100.0))
 		_:
-			if rite == Combatant.RITE_BLOOD:
-				return "血祭：對敵單體造成傷害。"
-			return "道基：微幅強化生還者。"
+			out.append("殘道雙段效果")
+	return out
 
 
-## 成功獻祭。blood 且非药修時需 enemy_target；药修血祭可 null。
+func is_elite_or_boss_fight() -> bool:
+	if encounter_is_boss:
+		return true
+	for c in combatants:
+		if not c.is_ally() and c.is_alive() and c.is_elite:
+			return true
+	return false
+
+
+func can_trigger_voluntary_offer(actor: Combatant) -> bool:
+	if voluntary_offer_used or sacrifice_done or sacrificed_victim_id != "":
+		return false
+	if actor == null or not actor.is_alive() or not actor.is_ally():
+		return false
+	if actor.possessed:
+		return false
+	if voluntary_asked_ids.has(actor.id):
+		return false
+	if not is_elite_or_boss_fight():
+		return false
+	if actor.max_hp <= 0:
+		return false
+	var self_low: bool = float(actor.hp) / float(actor.max_hp) <= Combatant.VOLUNTARY_HP_SELF_RATIO
+	var living_allies: Array[Combatant] = living(Combatant.CombatSide.ALLY)
+	if living_allies.size() < 2:
+		return false
+	var hp_sum: int = 0
+	var max_sum: int = 0
+	for c in living_allies:
+		hp_sum += c.hp
+		max_sum += c.max_hp
+	## 必須自身危急且全隊平均也低下；僅自己殘血、隊友健康時不觸發
+	var party_low: bool = max_sum > 0 and float(hp_sum) / float(max_sum) <= Combatant.VOLUNTARY_HP_PARTY_AVG_RATIO
+	if not self_low or not party_low:
+		return false
+	if actor.heart_demon > Combatant.VOLUNTARY_HEART_DEMON_MAX:
+		return false
+	return true
+
+
+func mark_voluntary_offer_consumed(actor: Combatant) -> void:
+	voluntary_offer_used = true
+	if actor != null:
+		voluntary_asked_ids[actor.id] = true
+
+
+func perform_voluntary_refuse(offerer: Combatant) -> Dictionary:
+	var result: Dictionary = {"ok": false, "log": ""}
+	if offerer == null or not offerer.is_alive():
+		result["log"] = "問詢無效。"
+		append_log(str(result["log"]))
+		return result
+	mark_voluntary_offer_consumed(offerer)
+	for c in living(Combatant.CombatSide.ALLY):
+		c.reduce_heart_demon(Combatant.VOLUNTARY_REFUSE_TEAM_DEMON)
+		c.attack_power += Combatant.VOLUNTARY_REFUSE_ATK
+		c.defense += Combatant.VOLUNTARY_REFUSE_DEF
+	offerer.add_heart_demon(Combatant.VOLUNTARY_REFUSE_OFFERER_DEMON)
+	result["ok"] = true
+	result["log"] = "拒了 %s 的殉隊——眾人暫同心（攻防+1，本場），心魔略緩；%s 眼神一寒。" % [
+		offerer.display_name, offerer.display_name,
+	]
+	append_log(str(result["log"]))
+	return result
+
+
+## 成功獻祭或接受自願殉隊。職業綁定雙段；is_voluntary＝英勇心魔帳。
 func perform_sacrifice_success(
 	actor: Combatant,
 	victim: Combatant,
-	rite: String,
 	enemy_target: Combatant = null,
-	is_self: bool = true
+	is_voluntary: bool = false
 ) -> Dictionary:
 	var result: Dictionary = {
 		"ok": false,
-		"rite": rite,
+		"rite": Combatant.RITE_BOUND,
 		"victim_id": victim.id if victim else "",
 		"mods": [],
 		"log": "",
+		"voluntary": is_voluntary,
 	}
-	if not can_start_sacrifice(actor):
+	if not is_voluntary and not can_start_sacrifice(actor):
 		result["log"] = "本趟已獻祭過，或無法發起。"
+		append_log(str(result["log"]))
+		return result
+	if is_voluntary and (sacrifice_done or sacrificed_victim_id != ""):
+		result["log"] = "本趟已有人退場為牲。"
 		append_log(str(result["log"]))
 		return result
 	if victim == null or not victim.is_alive() or not victim.is_ally():
 		result["log"] = "獻祭目標無效。"
 		append_log(str(result["log"]))
 		return result
-	if rite != Combatant.RITE_BLOOD and rite != Combatant.RITE_DAO:
-		result["log"] = "未知儀軌。"
+	if not is_voluntary and victim == actor:
+		result["log"] = "不可獻祭自身。"
 		append_log(str(result["log"]))
 		return result
-	if rite == Combatant.RITE_BLOOD and blood_rite_needs_enemy_target(victim):
-		if enemy_target == null or not enemy_target.is_alive() or enemy_target.is_ally():
-			result["log"] = "血祭需要敵方目標。"
-			append_log(str(result["log"]))
-			return result
 
-	var mode_word: String = "自願" if is_self else "強逼"
-	append_log("【獻祭·%s】以 %s（%s）為牲，行%s。" % [
+	var mode_word: String = "殉隊" if is_voluntary else "獻祭"
+	append_log("【%s】以 %s（%s）為牲——%s。" % [
 		mode_word, victim.display_name, victim.dao_path,
-		"血祭" if rite == Combatant.RITE_BLOOD else "道基",
+		describe_bound_package(victim, is_voluntary),
 	])
 
-	var effect_log: String = ""
-	var mods: Array = []
-	if rite == Combatant.RITE_BLOOD:
-		effect_log = _apply_blood_rite(victim, enemy_target)
-	else:
-		var dao_result: Dictionary = _apply_dao_rite(victim)
-		effect_log = str(dao_result.get("log", ""))
-		mods = dao_result.get("mods", []) as Array
+	var target: Combatant = enemy_target
+	if victim.dao_path == Combatant.DAO_SWORD and (target == null or not target.is_alive() or target.is_ally()):
+		target = _highest_hp_enemy()
+	var pkg: Dictionary = _apply_bound_package(victim, target, is_voluntary)
+	var effect_log: String = str(pkg.get("log", ""))
+	var mods: Array = pkg.get("mods", []) as Array
 
-	# 心魔反應（受害者即將退場，不計）。自願＝英勇犧牲，隊友心魔隨機區間（可為負）。
 	var spikes: Array = []
 	for c in living(Combatant.CombatSide.ALLY):
 		if c == victim:
 			continue
-		var delta: int = (
-			rng.randi_range(
-				Combatant.SACRIFICE_SELF_WITNESS_DEMON_MIN,
-				Combatant.SACRIFICE_SELF_WITNESS_DEMON_MAX
-			) if is_self
-			else Combatant.SACRIFICE_FORCE_OK_DEMON_SPIKE
-		)
-		spikes.append({"id": c.id, "delta": delta})
-		if delta >= 0:
-			c.add_heart_demon(delta)
-			if is_self:
-				append_log("%s 目送英勇犧牲，心魔+%d（現 %d/%d）。" % [
-					c.display_name, delta, c.heart_demon, c.max_heart_demon,
-				])
-			else:
-				append_log("%s 目睹強逼獻祭，心魔+%d（現 %d/%d）。" % [
-					c.display_name, delta, c.heart_demon, c.max_heart_demon,
-				])
+		if is_voluntary:
+			var relief: int = Combatant.VOLUNTARY_ACCEPT_TEAM_DEMON
+			c.reduce_heart_demon(relief)
+			spikes.append({"id": c.id, "delta": -relief})
+			append_log("%s 為犧牲所振，心魔−%d（現 %d/%d）。" % [
+				c.display_name, relief, c.heart_demon, c.max_heart_demon,
+			])
 		else:
-			c.reduce_heart_demon(-delta)
-			append_log("%s 為犧牲所振，心魔%d（現 %d/%d）。" % [
+			var delta: int = Combatant.SACRIFICE_FORCE_OK_DEMON_SPIKE
+			c.add_heart_demon(delta)
+			spikes.append({"id": c.id, "delta": delta})
+			append_log("%s 目睹獻祭，心魔+%d（現 %d/%d）。" % [
 				c.display_name, delta, c.heart_demon, c.max_heart_demon,
 			])
 
 	victim.hp = 0
 	sacrifice_done = true
 	sacrificed_victim_id = victim.id
-	sacrificed_rite = rite
+	sacrificed_rite = Combatant.RITE_BOUND
 	sacrificed_dao = victim.dao_path
+	if is_voluntary:
+		mark_voluntary_offer_consumed(victim)
 	result["ok"] = true
 	result["mods"] = mods
 	result["spike"] = spikes[0]["delta"] if not spikes.is_empty() else 0
 	result["spikes"] = spikes
-	result["log"] = "%s 已為牲退場。%s" % [victim.display_name, effect_log]
+	result["log"] = "%s 已退場（本趟不再歸隊；回城移出名冊）。%s" % [
+		victim.display_name, effect_log,
+	]
 	append_log(str(result["log"]))
 	check_battle_end()
 	return result
 
 
-func _apply_blood_rite(victim: Combatant, enemy_target: Combatant) -> String:
-	match victim.dao_path:
-		Combatant.DAO_BODY:
-			var raw: int = int(floor(float(victim.max_hp) * 0.55)) + victim.attack_power
-			var dmg: int = _deal_blood_damage(enemy_target, raw)
-			return "沉骨為彈擊中 %s，造成 %d 傷。" % [enemy_target.display_name, dmg]
-		Combatant.DAO_SWORD:
-			var raw_s: int = int(floor(float(victim.attack_power) * 3.5 + 10.0))
-			var dmg_s: int = _deal_blood_damage(enemy_target, raw_s)
-			return "問心絕影貫穿 %s，造成 %d 傷（必中）。" % [enemy_target.display_name, dmg_s]
-		Combatant.DAO_ALCHEMY:
-			var raw_a: int = int(floor(float(victim.attack_power) * 1.2 + 5.0))
-			var parts: PackedStringArray = PackedStringArray()
-			for e in living(Combatant.CombatSide.ENEMY):
-				var d: int = _deal_blood_damage(e, raw_a)
-				parts.append("%s-%d" % [e.display_name, d])
-			for a in living(Combatant.CombatSide.ALLY):
-				if a == victim:
-					continue
-				var h: int = a.heal(Combatant.ALCHEMY_BLOOD_BURST_HEAL)
-				parts.append("%s+血%d" % [a.display_name, h])
-			return "焚藥蝕陣：" + "，".join(parts) + "。"
-		_:
-			var raw_d: int = victim.attack_power * 2
-			var dmg_d: int = _deal_blood_damage(enemy_target, raw_d)
-			return "血祭擊中 %s，%d 傷。" % [enemy_target.display_name, dmg_d]
+func _highest_hp_enemy() -> Combatant:
+	var best: Combatant = null
+	for e in living(Combatant.CombatSide.ENEMY):
+		if best == null or e.hp > best.hp:
+			best = e
+	return best
 
 
-func _deal_blood_damage(target: Combatant, raw: int) -> int:
+func _deal_burst_damage(target: Combatant, raw: int) -> int:
 	if target == null or not target.is_alive():
 		return 0
 	var dmg: int = maxi(1, raw - target.defense)
 	return target.apply_damage(dmg)
 
 
-func _apply_dao_rite(victim: Combatant) -> Dictionary:
+func _apply_bound_package(
+	victim: Combatant,
+	enemy_target: Combatant,
+	is_voluntary: bool = false
+) -> Dictionary:
 	var mods: Array = []
 	var log: String = ""
 	match victim.dao_path:
-		Combatant.DAO_BODY:
-			mods.append({"id": "body_shade", "defense": 1, "max_hp": 5})
-			_buff_survivors_body(1, 5, victim)
-			log = "鐵骸餘蔭附體：生還者防+1、最大生命+5。"
 		Combatant.DAO_SWORD:
-			mods.append({"id": "sword_edge", "crit_chance": 0.12, "speed": 2, "attack_power": 1})
-			_buff_survivors_sword(0.12, 2, 1, victim)
-			log = "殘鋒分刃：生還者會心+12%、速+2、攻+1。"
-		Combatant.DAO_ALCHEMY:
+			var mult: float = (
+				Combatant.VOL_SWORD_BURST_ATK_MULT if is_voluntary
+				else Combatant.SAC_SWORD_BURST_ATK_MULT
+			)
+			var linger_crit: float = (
+				Combatant.VOL_SWORD_LINGER_CRIT if is_voluntary
+				else Combatant.SAC_SWORD_LINGER_CRIT
+			)
+			var linger_atk: int = (
+				Combatant.VOL_SWORD_LINGER_ATK if is_voluntary
+				else Combatant.SAC_SWORD_LINGER_ATK
+			)
+			var extra_demon: int = (
+				Combatant.VOL_SWORD_EXTRA_DEMON_GAIN if is_voluntary
+				else Combatant.SAC_SWORD_EXTRA_DEMON_GAIN
+			)
+			var raw_s: int = int(round(float(victim.attack_power) * mult))
+			var dmg_s: int = 0
+			var tname: String = "虛空"
+			if enemy_target != null and enemy_target.is_alive():
+				dmg_s = _deal_burst_damage(enemy_target, raw_s)
+				tname = enemy_target.display_name
 			mods.append({
-				"id": "alchemy_dregs",
-				"end_turn_regen": Combatant.ALCHEMY_END_TURN_REGEN,
-				"blood_pill_charges_per_battle": 1,
+				"id": "sword_echo",
+				"crit_chance": linger_crit,
+				"attack_power": linger_atk,
+				"extra_attack_heart_demon": extra_demon,
 			})
-			end_turn_hp_regen = Combatant.ALCHEMY_END_TURN_REGEN
+			_buff_survivors_sword_echo(linger_crit, linger_atk, extra_demon, victim)
+			log = "劍祭爆發擊中 %s（%d）；殘響：會心+%.0f%%、攻+%d，攻擊灌魔+%d。" % [
+				tname, dmg_s, linger_crit * 100.0, linger_atk, extra_demon,
+			]
+		Combatant.DAO_BODY:
+			var ward_flat: int = (
+				Combatant.VOL_BODY_WARD_FLAT if is_voluntary else Combatant.SAC_BODY_WARD_FLAT
+			)
+			var ward_turns: int = (
+				Combatant.VOL_BODY_WARD_TURNS if is_voluntary else Combatant.SAC_BODY_WARD_TURNS
+			)
+			var linger_hp: int = (
+				Combatant.VOL_BODY_LINGER_MAX_HP if is_voluntary
+				else Combatant.SAC_BODY_LINGER_MAX_HP
+			)
+			var linger_def: int = (
+				Combatant.VOL_BODY_LINGER_DEF if is_voluntary else Combatant.SAC_BODY_LINGER_DEF
+			)
+			var linger_spd: int = (
+				Combatant.VOL_BODY_LINGER_SPEED if is_voluntary
+				else Combatant.SAC_BODY_LINGER_SPEED
+			)
+			for a in living(Combatant.CombatSide.ALLY):
+				if a == victim:
+					continue
+				a.add_or_refresh_status(Combatant.STATUS_WARD, ward_turns, 1, ward_flat)
+			mods.append({
+				"id": "body_echo",
+				"max_hp": linger_hp,
+				"defense": linger_def,
+				"speed": linger_spd,
+			})
+			_buff_survivors_body_echo(linger_def, linger_hp, linger_spd, victim)
+			log = "體祭：隊獲減傷盾（−%d／%d回）；殘響：命+%d、防+%d、速%d。" % [
+				ward_flat, ward_turns, linger_hp, linger_def, linger_spd,
+			]
+		Combatant.DAO_ALCHEMY:
+			var burst_heal: int = (
+				Combatant.VOL_ALCH_BURST_HEAL if is_voluntary else Combatant.SAC_ALCH_BURST_HEAL
+			)
+			var linger_regen: int = (
+				Combatant.VOL_ALCH_LINGER_REGEN if is_voluntary
+				else Combatant.SAC_ALCH_LINGER_REGEN
+			)
+			var stone_mult: float = (
+				Combatant.VOL_ALCH_SPIRIT_STONE_MULT if is_voluntary
+				else Combatant.SAC_ALCH_SPIRIT_STONE_MULT
+			)
+			var parts: PackedStringArray = PackedStringArray()
+			for a in living(Combatant.CombatSide.ALLY):
+				if a == victim:
+					continue
+				var h: int = a.heal(burst_heal)
+				_clear_one_poison_stack(a)
+				parts.append("%s+血%d" % [a.display_name, h])
+			mods.append({
+				"id": "alchemy_echo",
+				"end_turn_regen": linger_regen,
+				"blood_pill_charges_per_battle": 1,
+				"spirit_stone_mult": stone_mult,
+			})
+			end_turn_hp_regen = linger_regen
 			blood_pill_charges = 1
-			log = "殘藥回流：失去續命散，改以回合末回%d、每場血餘丹（治%d）代償。" % [
-				Combatant.ALCHEMY_END_TURN_REGEN, Combatant.ALCHEMY_BLOOD_PILL_HEAL,
+			spirit_stone_mult = stone_mult
+			log = "藥祭：" + "，".join(parts) + "；殘響回流+%d／血餘丹，靈石×%.0f%%。" % [
+				linger_regen, stone_mult * 100.0,
 			]
 		_:
 			mods.append({"id": "generic", "attack_power": 1})
@@ -815,38 +1031,59 @@ func _apply_dao_rite(victim: Combatant) -> Dictionary:
 	return {"mods": mods, "log": log}
 
 
-func _buff_survivors_body(def_add: int, hp_add: int, exclude: Combatant = null) -> void:
+func _clear_one_poison_stack(c: Combatant) -> void:
+	if c == null or not c.has_status(Combatant.STATUS_POISON):
+		return
+	var st: Variant = c.get_status(Combatant.STATUS_POISON)
+	if st == null:
+		return
+	var stacks: int = int(st.get("stacks", 0)) - 1
+	if stacks <= 0:
+		c._remove_status(Combatant.STATUS_POISON)
+	else:
+		(st as Dictionary)["stacks"] = stacks
+
+
+func _buff_survivors_body_echo(def_add: int, hp_add: int, spd_add: int, exclude: Combatant = null) -> void:
 	for c in living(Combatant.CombatSide.ALLY):
 		if c == exclude:
 			continue
 		c.defense += def_add
 		c.max_hp += hp_add
 		c.hp = mini(c.max_hp, c.hp + hp_add)
+		c.speed = maxi(1, c.speed + spd_add)
 
 
-func _buff_survivors_sword(crit_add: float, spd_add: int, atk_add: int, exclude: Combatant = null) -> void:
+func _buff_survivors_sword_echo(crit_add: float, atk_add: int, extra_demon: int, exclude: Combatant = null) -> void:
 	for c in living(Combatant.CombatSide.ALLY):
 		if c == exclude:
 			continue
 		c.crit_chance = clampf(c.crit_chance + crit_add, 0.0, 0.95)
-		c.speed += spd_add
 		c.attack_power += atk_add
+		c.extra_attack_heart_demon += extra_demon
 
 
 func apply_expedition_mod_dict(mod: Dictionary) -> void:
 	var id: String = str(mod.get("id", ""))
 	match id:
-		"body_shade":
-			_buff_survivors_body(int(mod.get("defense", 3)), int(mod.get("max_hp", 20)))
-		"sword_edge":
-			_buff_survivors_sword(
-				float(mod.get("crit_chance", 0.12)),
-				int(mod.get("speed", 2)),
-				int(mod.get("attack_power", 3))
+		"body_echo", "body_shade":
+			_buff_survivors_body_echo(
+				int(mod.get("defense", Combatant.SAC_BODY_LINGER_DEF)),
+				int(mod.get("max_hp", Combatant.SAC_BODY_LINGER_MAX_HP)),
+				int(mod.get("speed", Combatant.SAC_BODY_LINGER_SPEED)),
+				null
 			)
-		"alchemy_dregs":
-			end_turn_hp_regen = int(mod.get("end_turn_regen", Combatant.ALCHEMY_END_TURN_REGEN))
+		"sword_echo", "sword_edge":
+			_buff_survivors_sword_echo(
+				float(mod.get("crit_chance", Combatant.SAC_SWORD_LINGER_CRIT)),
+				int(mod.get("attack_power", Combatant.SAC_SWORD_LINGER_ATK)),
+				int(mod.get("extra_attack_heart_demon", Combatant.SAC_SWORD_EXTRA_DEMON_GAIN)),
+				null
+			)
+		"alchemy_echo", "alchemy_dregs":
+			end_turn_hp_regen = int(mod.get("end_turn_regen", Combatant.SAC_ALCH_LINGER_REGEN))
 			blood_pill_charges = int(mod.get("blood_pill_charges_per_battle", 1))
+			spirit_stone_mult = float(mod.get("spirit_stone_mult", Combatant.SAC_ALCH_SPIRIT_STONE_MULT))
 		"generic":
 			for c in living(Combatant.CombatSide.ALLY):
 				c.attack_power += int(mod.get("attack_power", 2))
@@ -880,26 +1117,28 @@ func use_blood_pill(caster: Combatant, target: Combatant) -> Dictionary:
 func perform_breathe(actor: Combatant) -> Dictionary:
 	var was_full: bool = actor.is_heart_demon_full()
 	var was_possessed: bool = actor.possessed
-	var relieved: int = actor.breathe()
+	var breathe_mult: float = karma_breathe_relief_mult()
+	var relieved: int = actor.breathe(breathe_mult)
 	actor.add_or_refresh_status(
 		Combatant.STATUS_FORTIFY,
 		Combatant.BREATHE_FORTIFY_TURNS,
 		1,
 		Combatant.BREATHE_FORTIFY_DEFENSE
 	)
+	var karma_note: String = "（亂魔·調息遲滯）" if breathe_mult < 1.0 else ""
 	var result: Dictionary = {
 		"actor_id": actor.id,
 		"relieved": relieved,
 		"heart_demon": actor.heart_demon,
 		"fortify": Combatant.BREATHE_FORTIFY_DEFENSE,
-		"log": "%s 調息，心魔消退 %d，並得短暫守勢（防+%d）（現 %d/%d）。" % [
-			actor.display_name, relieved, Combatant.BREATHE_FORTIFY_DEFENSE,
+		"log": "%s 調息，心魔消退 %d%s，並得短暫守勢（防+%d）（現 %d/%d）。" % [
+			actor.display_name, relieved, karma_note, Combatant.BREATHE_FORTIFY_DEFENSE,
 			actor.heart_demon, actor.max_heart_demon,
 		],
 	}
 	if was_full:
-		result["log"] = "%s 強行調息，心魔消退 %d，守勢防+%d（現 %d/%d）。" % [
-			actor.display_name, relieved, Combatant.BREATHE_FORTIFY_DEFENSE,
+		result["log"] = "%s 強行調息，心魔消退 %d%s，守勢防+%d（現 %d/%d）。" % [
+			actor.display_name, relieved, karma_note, Combatant.BREATHE_FORTIFY_DEFENSE,
 			actor.heart_demon, actor.max_heart_demon,
 		]
 	if not actor.uses_heart_demon():
@@ -1138,7 +1377,7 @@ static func _spawn_from_spec(spec: Dictionary, side: Combatant.CombatSide) -> Co
 
 static func make_party_allies() -> Array[Combatant]:
 	var allies: Array[Combatant] = []
-	# 站位（1-index 欄*排 → 0-index）：劍 2*2、體 2*3、藥 1*2
+	# 站位（0-index；我方半場 2×3）：劍 前中、體 前下、藥 後中
 	allies.append(Combatant.new(
 		"ally_sword", "青煙", Combatant.CombatSide.ALLY, 1, 1,
 		{
@@ -1188,6 +1427,7 @@ static func _sword_skills() -> Array:
 	focus.description = "集氣：數回合內輸出提升。"
 	focus.target_type = SkillData.TargetType.SELF
 	focus.effect_kind = SkillData.EffectKind.BUFF
+	focus.skill_tag = SkillData.SkillTag.SUPPORT
 	focus.apply_focus_turns = 3
 	focus.range_min = 0
 	focus.range_max = 0
@@ -1200,12 +1440,14 @@ static func _body_skills() -> Array:
 		"近戰一擊並施加易傷。", 1.0, 1, 1
 	)
 	mark.apply_vulnerable_turns = 2
+	mark.skill_tag = SkillData.SkillTag.WEAKEN
 	var taunt := SkillData.new()
 	taunt.skill_id = &"bone_guard"
 	taunt.skill_name = "沉骨守"
 	taunt.description = "嘲諷敵人並短暫提高自身防禦。"
 	taunt.target_type = SkillData.TargetType.SELF
 	taunt.effect_kind = SkillData.EffectKind.BUFF
+	taunt.skill_tag = SkillData.SkillTag.DEFENSE
 	taunt.apply_taunt_turns = 2
 	taunt.apply_fortify_turns = 2
 	taunt.fortify_defense = 1
@@ -1217,6 +1459,7 @@ static func _body_skills() -> Array:
 	)
 	smash.apply_break_turns = 2
 	smash.apply_countershock_stacks = 1
+	smash.skill_tag = SkillData.SkillTag.WEAKEN
 	return [mark, taunt, smash]
 
 
@@ -1236,13 +1479,84 @@ static func _alchemy_skills() -> Array:
 		"遠距帶毒，可疊層。", 0.85, 1, 3
 	)
 	poison.apply_poison_stacks = 2
+	poison.skill_tag = SkillData.SkillTag.WEAKEN
 	return [heal, col, poison]
+
+
+static func skills_for_dao(dao_path: String) -> Array:
+	match dao_path:
+		Combatant.DAO_BODY:
+			return _body_skills()
+		Combatant.DAO_ALCHEMY:
+			return _alchemy_skills()
+		_:
+			return _sword_skills()
+
+
+## 給城鎮改命 UI：[{id,name,tag_key,tag_label}]
+static func skill_summaries_for_dao(dao_path: String) -> Array:
+	var out: Array = []
+	for s in skills_for_dao(dao_path):
+		if s is SkillData:
+			var sk: SkillData = s
+			out.append({
+				"id": String(sk.skill_id),
+				"name": sk.skill_name,
+				"tag_key": SkillData.tag_key(sk.skill_tag),
+				"tag_label": SkillData.tag_label(sk.skill_tag),
+			})
+	return out
+
+
+static func make_ally_from_roster_entry(entry: Dictionary) -> Combatant:
+	var dao := str(entry.get("dao_path", Combatant.DAO_SWORD))
+	var skills: Array = skills_for_dao(dao)
+	var alts: Dictionary = entry.get("skill_alterations", {}) as Dictionary
+	for sk in skills:
+		if sk is SkillData:
+			var sid := String((sk as SkillData).skill_id)
+			if alts.has(sid):
+				var a: Dictionary = alts[sid]
+				var note := "〔%s·%s/%s〕" % [
+					str(a.get("dao_base", "")),
+					str(a.get("negative", "")),
+					str(a.get("positive", "")),
+				]
+				(sk as SkillData).description = str((sk as SkillData).description) + note
+				# P2：自損＝施放時心魔微升（可讀不潔）；正面詞條暫作文案標記
+				if str(a.get("negative", "")) == "自損":
+					(sk as SkillData).self_heart_demon = maxi(
+						(sk as SkillData).self_heart_demon, 4
+					)
+	var c := Combatant.new(
+		str(entry.get("id", "ally")),
+		str(entry.get("display_name", "棄徒")),
+		Combatant.CombatSide.ALLY,
+		int(entry.get("col", 0)),
+		int(entry.get("row", 1)),
+		{
+			"dao_path": dao,
+			"max_hp": int(entry.get("max_hp", 20)),
+			"hp": int(entry.get("hp", entry.get("max_hp", 20))),
+			"attack_power": int(entry.get("attack_power", 4)),
+			"defense": int(entry.get("defense", 1)),
+			"dodge_chance": float(entry.get("dodge_chance", 0.1)),
+			"crit_chance": float(entry.get("crit_chance", 0.1)),
+			"crit_multiplier": float(entry.get("crit_multiplier", 1.5)),
+			"heart_demon": int(entry.get("heart_demon", 0)),
+			"max_heart_demon": int(entry.get("max_heart_demon", 100)),
+			"speed": int(entry.get("speed", 10)),
+			"skills": skills,
+		}
+	)
+	return c
 
 
 static func make_battle_from_encounter(
 	enc: EncounterData,
 	p_seed: int = 42,
-	exclude_ally_ids: Array = []
+	exclude_ally_ids: Array = [],
+	roster_members: Array = []
 ) -> BattleState:
 	var state := BattleState.new(p_seed)
 	state.encounter_id = enc.id
@@ -1251,7 +1565,14 @@ static func make_battle_from_encounter(
 	var exclude: Dictionary = {}
 	for eid in exclude_ally_ids:
 		exclude[str(eid)] = true
-	for ally in make_party_allies():
+	var allies: Array[Combatant] = []
+	if roster_members.is_empty():
+		allies = make_party_allies()
+	else:
+		for entry in roster_members:
+			if entry is Dictionary:
+				allies.append(make_ally_from_roster_entry(entry as Dictionary))
+	for ally in allies:
 		if exclude.has(ally.id):
 			continue
 		state.add_combatant(ally)
