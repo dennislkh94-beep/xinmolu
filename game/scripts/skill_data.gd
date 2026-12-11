@@ -39,14 +39,21 @@ enum RowRule {
 @export var skill_tag: SkillTag = SkillTag.ATTACK
 @export var power_multiplier: float = 1.0
 @export var heal_amount: int = 20
-## 欄距：前排↔前排=1，前排↔後排=2，後排↔後排=3。
-@export var range_min: int = 1
+## 欄距＝|Δx|。range_max＝最遠可及；range_min 保留欄位但規則上不設最短距離（視為 0）。
+@export var range_min: int = 0
 @export var range_max: int = 2
 @export var row_rule: RowRule = RowRule.ANY
 
 ## —— 附加效果（見 docs/COMBAT_MATH.md）——
 @export var self_heart_demon: int = 0
+## 施放時自傷 HP（改命「自損」等）；與 self_heart_demon 分開，可並存。
+@export var self_hp_cost: int = 0
 @export var heal_heart_demon: int = 0
+## 改命正面：軍勢（施放機率追擊；擊殺再加機率）
+@export var junshi_enabled: bool = false
+## 改命正面：破甲（命中時目標防禦暫降）
+@export var apply_armor_break_turns: int = 0
+@export var armor_break_defense: int = 0
 @export var apply_vulnerable_turns: int = 0
 @export var apply_taunt_turns: int = 0
 @export var apply_fortify_turns: int = 0
@@ -67,7 +74,6 @@ static func make_attack(
 	p_name: String,
 	p_desc: String,
 	p_mult: float = 1.0,
-	p_range_min: int = 1,
 	p_range_max: int = 2,
 	p_row: RowRule = RowRule.ANY
 ) -> SkillData:
@@ -79,7 +85,7 @@ static func make_attack(
 	s.effect_kind = EffectKind.ATTACK
 	s.skill_tag = SkillTag.ATTACK
 	s.power_multiplier = p_mult
-	s.range_min = p_range_min
+	s.range_min = 0
 	s.range_max = p_range_max
 	s.row_rule = p_row
 	return s
@@ -168,62 +174,238 @@ func is_self_cast() -> bool:
 	return target_type == TargetType.SELF
 
 
-func get_full_description(caster: Combatant = null) -> String:
-	var target_label: String
+func range_reach_label() -> String:
+	## 戰鬥詳述用語；標籤列短寫見 distance_bracket_token
+	if is_self_cast() or (range_max <= 0 and not is_heal() and not is_ally_target()):
+		return "僅自身"
+	if is_heal() or is_ally_target() or range_max >= 99:
+		return "距離不限"
+	return "距離至多%d" % range_max
+
+
+func target_type_label() -> String:
 	match target_type:
 		TargetType.ENEMY_SINGLE:
-			target_label = "敵方單體"
+			return "敵方單體"
 		TargetType.ENEMY_ROW:
-			target_label = "敵方同排全體"
+			return "敵方同排全體"
 		TargetType.ALLY_SINGLE:
-			target_label = "我方單體（含自己）"
+			return "我方單體（含自己）"
 		TargetType.ALLY_COLUMN:
-			target_label = "我方同欄全體"
+			return "我方同欄全體"
 		TargetType.SELF:
-			target_label = "自身"
+			return "自身"
 		_:
-			target_label = "—"
-	var effect_line: String
-	if is_heal():
-		effect_line = "治療 %d" % heal_amount
-		if heal_heart_demon > 0:
-			effect_line += " · 目標心魔−%d" % heal_heart_demon
-	elif is_buff():
-		effect_line = "增益／控場"
-	else:
-		if caster != null:
-			var rng: Vector2i = CombatMath.estimate_damage_range(caster, self)
-			effect_line = "傷害約 %d–%d · 欄距%d–%d" % [rng.x, rng.y, range_min, range_max]
-		else:
-			effect_line = "攻擊倍率×%.2f · 欄距%d–%d" % [power_multiplier, range_min, range_max]
-	var extras: PackedStringArray = PackedStringArray()
+			return "—"
+
+
+## 施放距離：`距離2`／`距離不限`／`僅自身`。
+func distance_bracket_token() -> String:
+	if is_self_cast():
+		return "僅自身"
+	if range_max <= 0 and not is_heal() and not is_ally_target():
+		return "僅自身"
+	if is_heal() or is_ally_target() or range_max >= 99:
+		return "距離不限"
+	return "距離%d" % range_max
+
+
+## `[技能]．[目標]．[施放距離]`——不加效能欄；距離只在此出現一次。
+func ui_bracket_line(tag_label: String) -> String:
+	var parts: PackedStringArray = PackedStringArray()
+	var tag_s := tag_label.strip_edges()
+	if tag_s != "":
+		parts.append("[%s]" % tag_s)
+	parts.append("[%s]" % target_type_label())
+	parts.append("[%s]" % distance_bracket_token())
+	return "．".join(parts)
+
+
+## 負面附加詞 → 懸停說明（不含回合數細節時的概括）。
+static func negative_fx_tip(key: String) -> String:
+	match key:
+		"易傷":
+			return "易傷：目標受到的傷害提高。"
+		"破勢":
+			return "破勢：目標造成的傷害降低。"
+		"上毒":
+			return "中毒：回合初依層數受到傷害。"
+		"破甲":
+			return "破甲：暫時降低目標防禦。"
+		"嘲諷":
+			return "嘲諷：敵方更傾向攻擊帶有此效果者。"
+		"脫力":
+			return "脫力：暫時無法行動。"
+		"自傷":
+			return "自傷：施放時損耗自身氣血。"
+		_:
+			return key
+
+
+func collect_extra_effects() -> Array:
+	## [{key, text, negative}]
+	var out: Array = []
 	if self_heart_demon > 0:
-		extras.append("自身心魔+%d" % self_heart_demon)
+		out.append({"key": "心魔", "text": "自身心魔+%d" % self_heart_demon, "negative": false})
+	if self_hp_cost > 0:
+		out.append({"key": "自傷", "text": "自傷%d" % self_hp_cost, "negative": true})
+	if junshi_enabled:
+		out.append({"key": "軍勢", "text": "軍勢追擊", "negative": false})
 	if apply_vulnerable_turns > 0:
-		extras.append("易傷%d回" % apply_vulnerable_turns)
+		out.append({
+			"key": "易傷",
+			"text": "易傷%d回" % apply_vulnerable_turns,
+			"negative": true,
+		})
 	if apply_taunt_turns > 0:
-		extras.append("嘲諷%d回" % apply_taunt_turns)
+		out.append({
+			"key": "嘲諷",
+			"text": "嘲諷%d回" % apply_taunt_turns,
+			"negative": true,
+		})
 	if apply_fortify_turns > 0:
-		extras.append("防+%d（%d回）" % [fortify_defense, apply_fortify_turns])
+		out.append({
+			"key": "固防",
+			"text": "防+%d（%d回）" % [fortify_defense, apply_fortify_turns],
+			"negative": false,
+		})
 	if apply_focus_turns > 0:
-		extras.append("集氣%d回" % apply_focus_turns)
+		out.append({
+			"key": "集氣",
+			"text": "集氣%d回" % apply_focus_turns,
+			"negative": false,
+		})
 	if apply_poison_stacks > 0:
-		extras.append("上毒+%d層" % apply_poison_stacks)
+		out.append({
+			"key": "上毒",
+			"text": "上毒+%d層" % apply_poison_stacks,
+			"negative": true,
+		})
 	if apply_break_turns > 0:
-		extras.append("破勢%d回" % apply_break_turns)
+		out.append({
+			"key": "破勢",
+			"text": "破勢%d回" % apply_break_turns,
+			"negative": true,
+		})
+	if apply_armor_break_turns > 0:
+		out.append({
+			"key": "破甲",
+			"text": "破甲防−%d（%d回）" % [armor_break_defense, apply_armor_break_turns],
+			"negative": true,
+		})
 	if apply_countershock_stacks > 0:
-		extras.append("反震×%d" % apply_countershock_stacks)
+		out.append({
+			"key": "反震",
+			"text": "反震×%d" % apply_countershock_stacks,
+			"negative": false,
+		})
 	if requires_windup:
-		extras.append("需蓄力1回")
+		out.append({"key": "蓄力", "text": "需蓄力1回", "negative": false})
 	if exhaust_after:
-		extras.append("之後脫力%d回" % maxi(1, exhaust_turns))
-	var extra_line: String = ("\n附加：" + "、".join(extras)) if not extras.is_empty() else ""
-	var row_line: String = ""
+		out.append({
+			"key": "脫力",
+			"text": "之後脫力%d回" % maxi(1, exhaust_turns),
+			"negative": true,
+		})
+	return out
+
+
+func _row_rule_line() -> String:
 	match row_rule:
 		RowRule.SAME_ROW:
-			row_line = "\n排位：需同排"
+			return "排位：需同排"
 		RowRule.ADJACENT_ROW:
-			row_line = "\n排位：同排或鄰排"
+			return "排位：同排或鄰排"
 		_:
-			row_line = ""
-	return "目標：%s\n%s%s%s\n%s" % [target_label, effect_line, extra_line, row_line, description]
+			return ""
+
+
+func get_effect_line(caster: Combatant = null, defender: Combatant = null) -> String:
+	if is_heal():
+		var heal_line := "療傷約 %d" % heal_amount
+		if heal_heart_demon > 0:
+			heal_line += " · 心魔−%d" % heal_heart_demon
+		return heal_line
+	if is_buff():
+		return "護持／控場"
+	return _damage_preview_line(caster, defender)
+
+
+func get_mechanics_description(
+	caster: Combatant = null,
+	defender: Combatant = null,
+	include_target: bool = true,
+	include_reach: bool = true
+) -> String:
+	var effect_line := get_effect_line(caster, defender)
+	if include_reach:
+		var reach := range_reach_label()
+		if reach != "" and reach != "僅自身":
+			effect_line += " · %s" % reach
+	var extras: PackedStringArray = PackedStringArray()
+	for fx in collect_extra_effects():
+		if fx is Dictionary:
+			extras.append(str((fx as Dictionary).get("text", "")))
+	var extra_line: String = ("\n附加：" + "、".join(extras)) if not extras.is_empty() else ""
+	var row_line := _row_rule_line()
+	if row_line != "":
+		row_line = "\n" + row_line
+	if include_target:
+		return "目標：%s\n%s%s%s" % [target_type_label(), effect_line, extra_line, row_line]
+	return "%s%s%s" % [effect_line, extra_line, row_line]
+
+
+## 名冊詳情用：負面詞加底線＋url meta（懸停解說）。
+func get_mechanics_bbcode(
+	caster: Combatant = null,
+	defender: Combatant = null,
+	include_target: bool = false,
+	include_reach: bool = false
+) -> String:
+	var effect_line := get_effect_line(caster, defender)
+	if include_reach:
+		var reach := range_reach_label()
+		if reach != "" and reach != "僅自身":
+			effect_line += " · %s" % reach
+	var bits: PackedStringArray = PackedStringArray()
+	for fx_v in collect_extra_effects():
+		if not (fx_v is Dictionary):
+			continue
+		var fx: Dictionary = fx_v
+		var text := str(fx.get("text", ""))
+		if bool(fx.get("negative", false)):
+			var key := str(fx.get("key", text))
+			bits.append("[url=%s][u]%s[/u][/url]" % [key, text])
+		else:
+			bits.append(text)
+	var extra_line: String = ("\n附加：" + "、".join(bits)) if not bits.is_empty() else ""
+	var row_line := _row_rule_line()
+	if row_line != "":
+		row_line = "\n" + row_line
+	if include_target:
+		return "目標：%s\n%s%s%s" % [target_type_label(), effect_line, extra_line, row_line]
+	return "%s%s%s" % [effect_line, extra_line, row_line]
+
+
+## 傷害預覽：0 防＋不暴擊絕對值；鎖定目標則用其防禦、仍不計暴擊。不寫公式。
+func _damage_preview_line(caster: Combatant, defender: Combatant) -> String:
+	if caster == null:
+		return "傷害約 —"
+	var rng: Vector2i
+	if defender != null and defender.is_alive():
+		rng = CombatMath.estimate_damage_ui_vs(caster, defender, self)
+		if rng.x == rng.y:
+			return "對「%s」傷害約 %d" % [defender.display_name, rng.x]
+		return "對「%s」傷害約 %d–%d" % [defender.display_name, rng.x, rng.y]
+	rng = CombatMath.estimate_damage_ui_preview(caster, self)
+	if rng.x == rng.y:
+		return "傷害約 %d" % rng.x
+	return "傷害約 %d–%d" % [rng.x, rng.y]
+
+
+func get_full_description(caster: Combatant = null, defender: Combatant = null) -> String:
+	var mech := get_mechanics_description(caster, defender)
+	var flavor := description.strip_edges()
+	if flavor == "":
+		return mech
+	return "%s\n%s" % [mech, flavor]

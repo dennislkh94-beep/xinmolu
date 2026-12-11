@@ -179,7 +179,7 @@ func _test_range_melee_vs_backline() -> int:
 	var state := BattleState.new(1)
 	var body := Combatant.new("b", "体", Combatant.CombatSide.ALLY, 1, 1, {
 		"max_hp": 50, "attack_power": 20,
-		"skills": [SkillData.make_attack("m", "近", "近戰", 1.0, 1, 1)],
+		"skills": [SkillData.make_attack("m", "近", "近戰", 1.0, 1)],
 	})
 	var front := Combatant.new("f", "前", Combatant.CombatSide.ENEMY, 2, 1, {"max_hp": 40})
 	var back := Combatant.new("k", "後", Combatant.CombatSide.ENEMY, 3, 1, {"max_hp": 40})
@@ -198,7 +198,7 @@ func _test_collapse_can_hit_ally() -> int:
 		"max_hp": 80, "attack_power": 30, "defense": 0,
 		"dodge_chance": 0.0, "crit_chance": 0.0,
 		"heart_demon": 100, "max_heart_demon": 100, "speed": 20,
-		"skills": [SkillData.make_attack("hit", "打", "打", 1.0, 1, 3)],
+		"skills": [SkillData.make_attack("hit", "打", "打", 1.0, 3)],
 	})
 	var b := Combatant.new("b", "友", Combatant.CombatSide.ALLY, 1, 0, {
 		"max_hp": 80, "attack_power": 10, "defense": 0, "speed": 5,
@@ -602,7 +602,7 @@ func _test_enemy_can_target_allies() -> int:
 	var enemy := Combatant.new("e", "敵", Combatant.CombatSide.ENEMY, 2, 1, {
 		"max_hp": 50, "attack_power": 20, "defense": 0, "speed": 15,
 		"dodge_chance": 0.0, "crit_chance": 0.0,
-		"skills": [SkillData.make_attack("slash", "撕", "撕", 1.0, 1, 2)],
+		"skills": [SkillData.make_attack("slash", "撕", "撕", 1.0, 2)],
 	})
 	state.add_combatant(ally)
 	state.add_combatant(enemy)
@@ -629,7 +629,7 @@ func _test_enemy_ai_not_only_alchemy() -> int:
 	var enemy := Combatant.new("e", "敵", Combatant.CombatSide.ENEMY, 2, 1, {
 		"max_hp": 200, "attack_power": 10, "defense": 0, "speed": 20,
 		"dodge_chance": 0.0, "crit_chance": 0.0,
-		"skills": [SkillData.make_attack("hit", "打", "打", 1.0, 1, 2)],
+		"skills": [SkillData.make_attack("hit", "打", "打", 1.0, 2)],
 	})
 	state.add_combatant(body)
 	state.add_combatant(sword)
@@ -716,7 +716,7 @@ func _test_status_vuln_focus_poison_taunt() -> int:
 	state.perform_skill(body, body, guard)
 	var ok_taunt: bool = body.has_status(Combatant.STATUS_TAUNT) and body.has_status(Combatant.STATUS_FORTIFY)
 	# 藥毒：用臨時技能
-	var poison_sk := SkillData.make_attack("toxin_needle", "試毒針", "毒", 0.85, 1, 3)
+	var poison_sk := SkillData.make_attack("toxin_needle", "試毒針", "毒", 0.85, 4)
 	poison_sk.apply_poison_stacks = 2
 	state.perform_skill(sword, enemy, poison_sk)
 	var ok_poison: bool = enemy.has_status(Combatant.STATUS_POISON) \
@@ -729,10 +729,21 @@ func _test_damage_range_estimate() -> int:
 		"max_hp": 80, "attack_power": 18, "defense": 0, "heart_demon": 0,
 		"crit_multiplier": 2.0,
 	})
-	var skill := SkillData.make_attack("a", "A", "A", 1.0, 1, 2)
+	var skill := SkillData.make_attack("a", "A", "A", 1.0, 2)
 	var rng: Vector2i = CombatMath.estimate_damage_range(caster, skill)
 	var desc: String = skill.get_full_description(caster)
-	var ok: bool = rng.x >= 1 and rng.y >= rng.x and ("傷害約" in desc) and not ("倍率" in desc)
+	## 無目標：0 防無暴擊絕對「傷害約 N」，不寫公式／敵防未知
+	var ui_rng: Vector2i = CombatMath.estimate_damage_ui_preview(caster, skill)
+	var ok: bool = rng.x >= 1 and rng.y >= rng.x \
+		and ui_rng.x >= 1 and ("傷害約" in desc) \
+		and not ("敵防未知" in desc) and not ("攻擊−敵防" in desc) \
+		and not ("倍率" in desc)
+	var foe := Combatant.new("f", "敵", Combatant.CombatSide.ENEMY, 3, 1, {
+		"max_hp": 40, "attack_power": 5, "defense": 4,
+	})
+	var vs: Vector2i = CombatMath.estimate_damage_ui_vs(caster, foe, skill)
+	var desc_vs: String = skill.get_full_description(caster, foe)
+	ok = ok and vs.x >= 1 and ("對「敵」" in desc_vs) and ("傷害約" in desc_vs)
 	return _expect(ok, "damage_range_estimate")
 
 

@@ -5,6 +5,35 @@ extends RefCounted
 const ASSUMED_DEFENSE_FOR_MIN: int = 2
 
 
+## UI 預覽：對方 0 防、不計暴擊；兩端相同則顯示單值。
+static func estimate_damage_ui_preview(caster: Combatant, skill: SkillData) -> Vector2i:
+	if caster == null or skill == null or skill.is_heal() or skill.is_buff():
+		return Vector2i.ZERO
+	var mult: float = skill.power_multiplier * caster.outgoing_damage_multiplier()
+	var d: int = maxi(1, int(round(float(caster.attack_power) * mult)))
+	return Vector2i(d, d)
+
+
+## 鎖定目標時：用真實防禦、不計暴擊的絕對預估。
+static func estimate_damage_ui_vs(
+	caster: Combatant,
+	defender: Combatant,
+	skill: SkillData
+) -> Vector2i:
+	if caster == null or skill == null or skill.is_heal() or skill.is_buff():
+		return Vector2i.ZERO
+	if defender == null or not defender.is_alive():
+		return estimate_damage_ui_preview(caster, skill)
+	var mult: float = (
+		skill.power_multiplier
+		* caster.outgoing_damage_multiplier()
+		* defender.incoming_damage_multiplier()
+	)
+	var def: int = defender.effective_defense()
+	var d: int = maxi(1, int(round(float(maxi(0, caster.attack_power - def)) * mult)))
+	return Vector2i(d, d)
+
+
 static func roll_hit(rng: RandomNumberGenerator, defender: Combatant) -> bool:
 	return rng.randf() >= defender.dodge_chance
 
@@ -28,12 +57,28 @@ static func base_damage(attacker: Combatant, defender: Combatant, mult: float = 
 
 
 static func estimate_damage_range(caster: Combatant, skill: SkillData) -> Vector2i:
+	## 無指定目標時：僅作內部／測試用保守區間（UI 應改走相對表述）
+	return estimate_damage_range_vs(caster, null, skill)
+
+
+## 有目標時用真實防禦；無目標回傳基於假設防的區間（供測試）。
+static func estimate_damage_range_vs(
+	caster: Combatant,
+	defender: Combatant,
+	skill: SkillData
+) -> Vector2i:
 	if caster == null or skill == null or skill.is_heal() or skill.is_buff():
 		return Vector2i.ZERO
 	var mult: float = skill.power_multiplier * caster.outgoing_damage_multiplier()
-	var dmin: int = maxi(1, int(round(float(caster.attack_power - ASSUMED_DEFENSE_FOR_MIN) * mult)))
+	var def_for_min: int = ASSUMED_DEFENSE_FOR_MIN
+	var def_for_max: int = 0
+	if defender != null and defender.is_alive():
+		def_for_min = defender.effective_defense()
+		def_for_max = defender.effective_defense()
+		mult *= defender.incoming_damage_multiplier()
+	var dmin: int = maxi(1, int(round(float(caster.attack_power - def_for_min) * mult)))
 	var dmax: int = maxi(1, int(round(
-		float(caster.attack_power) * mult
+		float(maxi(0, caster.attack_power - def_for_max)) * mult
 		* (1.0 + caster.heart_demon_damage_bonus())
 		* caster.crit_multiplier
 	)))
@@ -46,6 +91,17 @@ static func _as_skill(skill: Variant) -> SkillData:
 	if skill is SkillData:
 		return skill
 	return null
+
+
+## 施放時自傷（改命自損等）；寫入 result["self_hp_damage"]。
+static func apply_self_hp_cost(caster: Combatant, skill: SkillData, result: Dictionary) -> void:
+	if caster == null or skill == null or skill.self_hp_cost <= 0:
+		return
+	if not caster.is_alive():
+		return
+	var dealt: int = caster.apply_damage(skill.self_hp_cost)
+	result["self_hp_damage"] = dealt
+	result["attacker_hp_after"] = caster.hp
 
 
 static func resolve_skill(
@@ -100,6 +156,9 @@ static func resolve_buff(caster: Combatant, target: Combatant, skill: SkillData)
 	if skill.self_heart_demon > 0 and caster.uses_heart_demon():
 		caster.add_heart_demon(skill.self_heart_demon)
 		parts.append("心魔+%d" % skill.self_heart_demon)
+	apply_self_hp_cost(caster, skill, result)
+	if int(result.get("self_hp_damage", 0)) > 0:
+		parts.append("自傷%d" % int(result["self_hp_damage"]))
 	result["log"] = "%s 使出「%s」——%s（%s）" % [
 		caster.display_name,
 		skill.skill_name,
@@ -139,7 +198,11 @@ static func resolve_heal(caster: Combatant, target: Combatant, skill: SkillData)
 		var relieved: int = target.reduce_heart_demon(skill.heal_heart_demon)
 		demon_txt = "，心魔−%d" % relieved
 	caster.add_heart_demon(2)
-	result["log"] = "%s 使出「%s」為 %s 續 %d 點氣血（HP %d/%d）%s" % [
+	apply_self_hp_cost(caster, skill, result)
+	var self_hurt := ""
+	if int(result.get("self_hp_damage", 0)) > 0:
+		self_hurt = "，自傷%d" % int(result["self_hp_damage"])
+	result["log"] = "%s 使出「%s」為 %s 續 %d 點氣血（HP %d/%d）%s%s" % [
 		caster.display_name,
 		result["skill_name"],
 		target.display_name,
@@ -147,6 +210,7 @@ static func resolve_heal(caster: Combatant, target: Combatant, skill: SkillData)
 		target.hp,
 		target.max_hp,
 		demon_txt,
+		self_hurt,
 	]
 	return result
 
@@ -175,6 +239,7 @@ static func resolve_attack(
 		"healed": 0,
 		"heart_demon_gained": 0,
 		"overload_self_damage": 0,
+		"self_hp_damage": 0,
 		"defender_hp_after": defender.hp,
 		"attacker_hp_after": attacker.hp,
 		"log": "",
@@ -184,11 +249,19 @@ static func resolve_attack(
 		result["log"] = "%s 無法行動（單位已陣亡）。" % attacker.display_name
 		return result
 
+	## 施放即自傷（異化自損）；閃避前也結算
+	if sd != null:
+		apply_self_hp_cost(attacker, sd, result)
+
 	if not roll_hit(rng, defender):
 		result["dodged"] = true
-		result["log"] = "%s 使出「%s」攻擊 %s —— 被閃避！" % [
-			attacker.display_name, skill_name, defender.display_name,
+		var self_tag := ""
+		if int(result.get("self_hp_damage", 0)) > 0:
+			self_tag = "（自傷%d）" % int(result["self_hp_damage"])
+		result["log"] = "%s 使出「%s」攻擊 %s —— 被閃避！%s" % [
+			attacker.display_name, skill_name, defender.display_name, self_tag,
 		]
+		result["attacker_hp_after"] = attacker.hp
 		return result
 
 	var raw: float = float(base_damage(attacker, defender, mult))
@@ -235,6 +308,15 @@ static func resolve_attack(
 				Combatant.STATUS_BREAK, sd.apply_break_turns
 			)
 			status_bits.append("破勢")
+		if sd.apply_armor_break_turns > 0 and sd.armor_break_defense > 0:
+			## 破甲：以負值固防表示防禦暫降
+			defender.add_or_refresh_status(
+				Combatant.STATUS_FORTIFY,
+				sd.apply_armor_break_turns,
+				1,
+				-sd.armor_break_defense
+			)
+			status_bits.append("破甲防−%d" % sd.armor_break_defense)
 		if sd.apply_countershock_stacks > 0:
 			attacker.add_or_refresh_status(
 				Combatant.STATUS_COUNTERSHOCK, 99, sd.apply_countershock_stacks
@@ -280,7 +362,10 @@ static func resolve_attack(
 	var counter_tag: String = ""
 	if counter_dealt > 0:
 		counter_tag = "；反震 %d" % counter_dealt
-	result["log"] = "%s 使出「%s」攻擊 %s %s造成 %d 傷害（剩餘 HP %d）%s%s%s%s%s" % [
+	var self_hp_tag: String = ""
+	if int(result.get("self_hp_damage", 0)) > 0:
+		self_hp_tag = "；自傷%d" % int(result["self_hp_damage"])
+	result["log"] = "%s 使出「%s」攻擊 %s %s造成 %d 傷害（剩餘 HP %d）%s%s%s%s%s%s" % [
 		attacker.display_name,
 		skill_name,
 		defender.display_name,
@@ -292,6 +377,7 @@ static func resolve_attack(
 		status_tag,
 		self_demon_tag,
 		counter_tag,
+		self_hp_tag,
 	]
 	result["attacker_hp_after"] = attacker.hp
 	return result

@@ -1,0 +1,53 @@
+---
+description: Town-slice agent — hub/roster/altar/meta progression only; stub expedition loop for PHASE 2
+globs: game/scenes/town*,game/scripts/town_*.gd,game/scripts/game_session.gd,game/scripts/headless_town_test.gd
+alwaysApply: false
+---
+
+# Town Agent
+
+You own the **town / hub / meta progression slice** (PHASE 2). Orchestration: root `AGENTS.md`. Style: [`docs/STYLE_CHECK.md`](docs/STYLE_CHECK.md) routing → [`docs/style/EXPEDITION.md`](docs/style/EXPEDITION.md)＋[`docs/DUOJI.md`](docs/DUOJI.md); growth / alteration slots → [`docs/GROWTH.md`](docs/GROWTH.md); add [`docs/style/CORE.md`](docs/style/CORE.md) for hub motif / no sunshine-shop. Do **not** preload the whole `docs/style/` tree.
+
+## Allowed paths
+
+- `game/scenes/town*`
+- `game/scripts/town_*.gd`
+- `game/scripts/game_session.gd`
+- `game/scripts/headless_town_test.gd`
+- Town-related notes under `docs/` when updating PHASE 2 checkboxes in `DEV_PROGRESS.md`, or `docs/style/EXPEDITION.md` / `CORE.md` / `CHECKLIST.md` when hub hard constraints move (append `docs/style/HISTORY.md`)
+- Shared theme helpers already owned elsewhere (`ink_ui.gd`) — **read/use only**; do not redesign battle chrome
+
+## Do not touch (without orchestrator handoff)
+
+- Battle combat logic / scenes: `game/scenes/battle.tscn`, combat scripts (`battle_*.gd`, `combatant.gd`, `encounter_data.gd`, etc.) except when orchestrator explicitly assigns a **minimal** I/O hook (read outbound / write inbound / `change_scene` back)
+- Exploration room maps, non-combat expedition events (PHASE 3+)
+- Dao bases beyond 銳金; free re-rolls; no-cost full heal; sunshine “shop only” hub
+
+## Design baseline (PHASE 2)
+
+- Hub buildings: 名冊、鎮魔窟（含祭壇）、藥廬、招賢棧、啟程
+- Loop stub: town → depart → existing 3-stage battle + settlement → return to town (no room graph / non-combat events)
+- Return rules: wipe removes party; 重傷＝趟末仍倒；鎮魔窟＝仍入魔 — see `EXPEDITION.md`
+- 奪基 consumes wounded/possessed returnees + rumor; 改命 = 銳金 only, irreversible, readable downside (`DUOJI.md`)
+- Visual: [`docs/style/PRESENTATION.md`](docs/style/PRESENTATION.md) scheme A; 奪基 accent `InkUI.DUOJI`
+
+## Shared contract
+
+- Autoload `GameSession` is the envelope between town and battle (`outbound` / `inbound` / roster / meta)
+- Town applies inbound on return; battle must not invent town UI
+
+## Mandatory verification
+
+After town logic changes, run when present:
+
+```powershell
+$GodotConsole = "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\GodotEngine.GodotEngine_Microsoft.Winget.Source_8wekyb3d8bbwe\Godot_v4.7.2-stable_win64_console.exe"
+& $GodotConsole --headless --path "C:\Users\user\Projects\xinmolu\game" --script res://scripts/headless_town_test.gd
+```
+
+- Require `ALL_TESTS_PASSED` for town headless when that script exists.
+- Feel / hub readability still needs human Godot F5: 名冊 →（可選奪基／改命）→ 啟程 → 戰鬥結算 → 回城.
+
+## Handoff
+
+Report: what changed, town headless result (if run), anything needing human F5, and which `docs/style/` / `DEV_PROGRESS` files updated if scope moved.

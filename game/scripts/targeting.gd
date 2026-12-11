@@ -25,7 +25,8 @@ static func range_ok(skill: SkillData, caster: Combatant, target: Combatant) -> 
 	if skill.is_heal() or skill.is_ally_target() or skill.is_buff():
 		return true
 	var span: int = column_span(caster, target)
-	return span >= skill.range_min and span <= skill.range_max
+	## 只限制最遠欄距；不設最短距離
+	return span <= skill.range_max
 
 
 static func can_target(skill: SkillData, caster: Combatant, target: Combatant) -> bool:
@@ -106,8 +107,8 @@ static func deny_reason(skill: SkillData, caster: Combatant, target: Combatant) 
 	if skill.is_ally_target() and target.side != caster.side:
 		return "需選己方"
 	if not range_ok(skill, caster, target):
-		return "射程不足（欄距%d，需%d–%d）" % [
-			column_span(caster, target), skill.range_min, skill.range_max,
+		return "距離不足（欄距%d，至多%d）" % [
+			column_span(caster, target), skill.range_max,
 		]
 	if not row_ok(skill, caster, target):
 		return "排位不合"
