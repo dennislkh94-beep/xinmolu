@@ -22,6 +22,8 @@ var _shake_root: Control = null
 var inspected_enemy: Combatant = null
 ## 獻祭選角時滑鼠懸停的單位
 var hovered_sacrifice_unit: Combatant = null
+## 一般懸停（選目標時用於效能絕對區間）
+var hovered_unit: Combatant = null
 var voluntary_offerer: Combatant = null
 var cell_views: Dictionary = {}
 var _flow_token: int = 0
@@ -33,6 +35,8 @@ var campaign: Array[EncounterData] = []
 var stage_index: int = 0
 var campaign_status: CampaignStatus = CampaignStatus.PLAYING
 var _advancing_stage: bool = false
+## 技能演出中：禁止 layout 清掉受擊 tween（否則「有時沒受擊特效」）
+var _feedback_busy: bool = false
 ## id -> snap；另含 "__expedition__" 探險殘響
 var party_carry: Dictionary = {}
 ## 來自 GameSession.outbound.members；空則用預設三人（上限四）
@@ -57,7 +61,7 @@ var _return_to_town: bool = false
 @onready var skill_panel: PanelContainer = $Margin/VBox/SkillPanel
 @onready var skill_unit_label: Label = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft/SkillUnitLabel
 @onready var skill_buttons: HBoxContainer = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft/SkillButtons
-@onready var skill_desc: Label = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillDesc
+@onready var skill_desc: RichTextLabel = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillDesc
 @onready var item_grid: GridContainer = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/ItemBag/ItemGrid
 @onready var use_skill_button: Button = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft/SkillActions/UseSkillButton
 @onready var cancel_skill_button: Button = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft/SkillActions/CancelSkillButton
@@ -132,7 +136,16 @@ func _apply_ink_chrome() -> void:
 	InkUI.apply_label_font(hint_label, 13, false, InkUI.MUTED)
 	InkUI.apply_label_font(turn_order_label, 12, false, InkUI.SECONDARY)
 	InkUI.apply_label_font(skill_unit_label, 15, false, InkUI.INK)
-	InkUI.apply_label_font(skill_desc, 13, false, InkUI.SECONDARY)
+	if skill_desc:
+		skill_desc.bbcode_enabled = true
+		skill_desc.fit_content = true
+		skill_desc.scroll_active = false
+		skill_desc.meta_underlined = false
+		InkUI.apply_richtext_font(skill_desc, 13, InkUI.SECONDARY)
+		if not skill_desc.meta_hover_started.is_connected(_on_skill_desc_meta_hover):
+			skill_desc.meta_hover_started.connect(_on_skill_desc_meta_hover)
+		if not skill_desc.meta_hover_ended.is_connected(_on_skill_desc_meta_hover_end):
+			skill_desc.meta_hover_ended.connect(_on_skill_desc_meta_hover_end)
 	InkUI.apply_label_font(inspect_title, 13, false, InkUI.SACRIFICE)
 	InkUI.apply_richtext_font(log_label, 12, InkUI.INK)
 	InkUI.apply_richtext_font(actor_info, 12, InkUI.INK)
@@ -377,6 +390,10 @@ func _layout_iso_battlefield() -> void:
 	if karma_bar_host != null:
 		karma_bar_host.custom_minimum_size = Vector2(0, 26)
 		karma_bar_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	## 界線前推重排前清演出／震動，避免舊 tween／fx_home 把格「浮」回舊位
+	## 演出進行中只改座標、不清 tween（否則受擊被 layout 掐掉）
+	if not _feedback_busy and combat_fx != null and combat_fx.has_method("clear_shake"):
+		combat_fx.call("clear_shake")
 	var split_x: int = state.enemy_min_x if state != null else BattleState.ENEMY_MIN_X
 	var layout: Dictionary = BattlefieldLayoutScript.compute(w, h, split_x)
 	var mid_x: float = float(layout["mid_x"])
@@ -392,18 +409,28 @@ func _layout_iso_battlefield() -> void:
 		var cell: Control = cell_views[pos] as Control
 		if cell == null:
 			continue
+		if not _feedback_busy:
+			if cell.has_method("clear_fx_state"):
+				cell.call("clear_fx_state")
+			elif cell.has_method("reset_fx_pose"):
+				cell.call("reset_fx_pose")
 		var rect: Rect2 = cells.get(pos, Rect2()) as Rect2
-		cell.position = rect.position
+		## 演出中勿硬寫 position，否則掐死受擊位移
+		if not _feedback_busy:
+			cell.position = rect.position
 		cell.size = rect.size
 		var unit: Combatant = state.get_at(pos.x, pos.y) if state != null else null
 		var occupied: bool = unit != null and unit.is_alive()
 		cell.z_index = (6 if occupied else 2) + pos.y
+	if not _feedback_busy and combat_fx != null and combat_fx.has_method("setup") and _shake_root != null:
+		combat_fx.call("setup", _shake_root)
 
 
 func _make_unit_cell(unit_script: Script) -> Panel:
 	var cell := Panel.new()
 	cell.set_script(unit_script)
-	cell.clip_contents = true
+	## 允許傷害飄字超出角色框；血條等子節點各自 clip
+	cell.clip_contents = false
 
 	var empty := Label.new()
 	empty.name = "EmptyLabel"
@@ -432,6 +459,17 @@ func _make_unit_cell(unit_script: Script) -> Panel:
 	icon_l.clip_text = true
 	icon_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	vbox.add_child(icon_l)
+
+	var intent_l := Label.new()
+	intent_l.name = "IntentLabel"
+	intent_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	intent_l.autowrap_mode = TextServer.AUTOWRAP_OFF
+	intent_l.clip_text = true
+	intent_l.visible = false
+	intent_l.custom_minimum_size = Vector2(0, 12)
+	intent_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	InkUI.apply_label_font(intent_l, 9, false, InkUI.KARMA)
+	vbox.add_child(intent_l)
 
 	## 狀態小方格在名字正下方
 	var status_row := HBoxContainer.new()
@@ -854,6 +892,11 @@ func _refresh_grid() -> void:
 				state.karma_tier if state != null else 0,
 				animate_tint and c != null and not c.is_ally()
 			)
+		if cell.has_method("set_intent_text"):
+			var intent_txt := ""
+			if state != null and c != null and c.is_alive() and not c.is_ally():
+				intent_txt = state.intent_line_for(c)
+			cell.call("set_intent_text", intent_txt)
 	if state != null:
 		_ui_karma_tier = state.karma_tier
 		state.karma_tier_just_changed = false
@@ -905,21 +948,36 @@ func _cell_for(combatant: Combatant) -> Node:
 func _show_skill_float(caster: Combatant, target: Combatant, result: Dictionary) -> void:
 	if result.is_empty():
 		return
-	var cell: Node = _cell_for(target)
-	if cell == null or not cell.has_method("show_float_text"):
+	## 蓄力標在施術者（精英）格上，勿掛在鎖定的我方目標上
+	var cell: Node = null
+	if bool(result.get("windup", false)):
 		cell = _cell_for(caster)
+	else:
+		cell = _cell_for(target)
+		if cell == null or not cell.has_method("show_float_text"):
+			cell = _cell_for(caster)
 	if cell == null or not cell.has_method("show_float_text"):
 		return
 	var lines: Array = []
 	var cname: String = caster.display_name if caster else "?"
 	var is_crit: bool = bool(result.get("crit", false))
 	if bool(result.get("windup", false)):
-		lines.append({"text": "%s 蓄力" % cname, "color": InkUI.KARMA})
+		var skn: String = str(result.get("skill_name", "蓄力"))
+		var tname: String = target.display_name if target else "？"
+		lines.append({"text": "蓄「%s」→%s" % [skn, tname], "color": InkUI.KARMA})
 		cell.call("show_float_text", lines, false)
 		return
 	if bool(result.get("dodged", false)):
 		lines.append({"text": "閃", "color": InkUI.FLOAT_DODGE})
 		cell.call("show_float_text", lines, false)
+		## 閃避仍可能自傷
+		var self_miss: int = int(result.get("self_hp_damage", 0))
+		if self_miss > 0 and caster != null:
+			var ccell: Node = _cell_for(caster)
+			if ccell != null and ccell.has_method("show_float_text"):
+				ccell.call("show_float_text", [
+					{"text": "自傷%d" % self_miss, "color": InkUI.SACRIFICE},
+				], false)
 		return
 	var healed: int = int(result.get("healed", 0))
 	var healed_total: int = int(result.get("healed_total", 0))
@@ -947,6 +1005,13 @@ func _show_skill_float(caster: Combatant, target: Combatant, result: Dictionary)
 		lines.append({"text": "反震%d" % counter, "color": InkUI.KARMA})
 	if not lines.is_empty():
 		cell.call("show_float_text", lines, is_crit)
+	var self_hp: int = int(result.get("self_hp_damage", 0))
+	if self_hp > 0 and caster != null:
+		var self_cell: Node = _cell_for(caster)
+		if self_cell != null and self_cell.has_method("show_float_text"):
+			self_cell.call("show_float_text", [
+				{"text": "自傷%d" % self_hp, "color": InkUI.SACRIFICE},
+			], false)
 
 
 func _play_skill_feedback(caster: Combatant, target: Combatant, result: Dictionary) -> void:
@@ -958,7 +1023,34 @@ func _play_skill_feedback(caster: Combatant, target: Combatant, result: Dictiona
 		fx_result["killed"] = true
 	var atk_cell: Control = _cell_for(caster) as Control
 	var tgt_cell: Control = _cell_for(target) as Control
+	## 收集所有受傷格（列傷／軍勢），避免只播主目標
+	var hit_cells: Array = []
+	var seen: Dictionary = {}
+	var add_cell := func(c: Combatant) -> void:
+		if c == null:
+			return
+		var cell: Control = _cell_for(c) as Control
+		if cell == null:
+			return
+		var key: String = c.id
+		if seen.has(key):
+			return
+		seen[key] = true
+		hit_cells.append(cell)
+	add_cell.call(target)
+	if result.has("hits") and result["hits"] is Array:
+		for h in result["hits"] as Array:
+			if h is Dictionary and int((h as Dictionary).get("damage_dealt", 0)) > 0:
+				add_cell.call(state.get_by_id(str((h as Dictionary).get("defender_id", ""))))
+	if result.has("junshi_followup") and result["junshi_followup"] is Dictionary:
+		var jf: Dictionary = result["junshi_followup"] as Dictionary
+		if int(jf.get("damage_dealt", 0)) > 0:
+			add_cell.call(state.get_by_id(str(jf.get("defender_id", result.get("junshi_target_id", "")))))
+			_show_skill_float(caster, state.get_by_id(str(jf.get("defender_id", ""))), jf)
+	fx_result["hit_cells"] = hit_cells
+	_feedback_busy = true
 	await combat_fx.play_skill_result(atk_cell, tgt_cell, fx_result)
+	_feedback_busy = false
 
 
 func _show_breathe_float(actor: Combatant, result: Dictionary) -> void:
@@ -1223,7 +1315,7 @@ func _refresh_skill_panel() -> void:
 		var pkg_lines: PackedStringArray = state.describe_bound_package_lines(
 			voluntary_offerer, true
 		)
-		skill_desc.text = "%s 願以身相抵（本趟僅此一次）。\n【代價】本趟各關不再上場；回城移出名冊，不可歸隊（無流言）。\n【接受】%s；生還者心魔各−%d。\n【拒絕】全員心魔−%d；提議者心魔+%d；本場攻＋%d防＋%d；此人留下；本趟不再問詢。" % [
+		_set_skill_desc_plain("%s 願以身相抵（本趟僅此一次）。\n【代價】本趟各關不再上場；回城移出名冊，不可歸隊（無流言）。\n【接受】%s；生還者心魔各−%d。\n【拒絕】全員心魔−%d；提議者心魔+%d；本場攻＋%d防＋%d；此人留下；本趟不再問詢。" % [
 			voluntary_offerer.display_name,
 			"；".join(pkg_lines),
 			Combatant.VOLUNTARY_ACCEPT_TEAM_DEMON,
@@ -1231,7 +1323,7 @@ func _refresh_skill_panel() -> void:
 			Combatant.VOLUNTARY_REFUSE_OFFERER_DEMON,
 			Combatant.VOLUNTARY_REFUSE_ATK,
 			Combatant.VOLUNTARY_REFUSE_DEF,
-		]
+		])
 		use_skill_button.disabled = true
 		cancel_skill_button.disabled = true
 		return
@@ -1266,26 +1358,32 @@ func _refresh_skill_panel() -> void:
 			skill_buttons.add_child(btn)
 
 		if ui_mode == UiMode.PICK_MOVE:
-			skill_desc.text = "移動中：點相鄰亮格。前後改欄心魔+%d。" % Combatant.MOVE_COLUMN_HEART_DEMON
+			_set_skill_desc_plain(
+				"移動中：點相鄰亮格。前後改欄心魔+%d。" % Combatant.MOVE_COLUMN_HEART_DEMON
+			)
 		elif ui_mode == UiMode.PICK_SACRIFICE_VICTIM:
-			skill_desc.text = _sacrifice_victim_desc(actor)
+			_set_skill_desc_plain(_sacrifice_victim_desc(actor))
 		elif ui_mode == UiMode.PICK_BLOOD_PILL_TARGET:
-			skill_desc.text = "殘藥代償：血餘丹治療我方 %d。本場剩餘 %d。" % [
+			_set_skill_desc_plain("殘藥代償：血餘丹治療我方 %d。本場剩餘 %d。" % [
 				Combatant.ALCHEMY_BLOOD_PILL_HEAL, state.blood_pill_charges,
-			]
+			])
 		elif confirmed_skill != null:
-			skill_desc.text = confirmed_skill.get_full_description(show_for)
+			var tip_tgt: Combatant = hovered_unit
+			if tip_tgt == null or not tip_tgt.is_alive() \
+					or not Targeting.can_target(confirmed_skill, show_for, tip_tgt):
+				tip_tgt = null
+			_set_skill_desc_bbcode(confirmed_skill.get_full_description_bbcode(show_for, tip_tgt))
 		elif highlighted_skill != null:
-			skill_desc.text = highlighted_skill.get_full_description(show_for)
+			_set_skill_desc_bbcode(highlighted_skill.get_full_description_bbcode(show_for, null))
 		else:
-			skill_desc.text = "點技能後，右側顯示說明；再點目標施放。"
+			_set_skill_desc_plain("點技能後，右側顯示說明；再點目標施放。右鍵取消已選技能。")
 
 		use_skill_button.visible = false
 		use_skill_button.disabled = true
 		cancel_skill_button.disabled = false
 	else:
 		skill_unit_label.text = "技能"
-		skill_desc.text = "等待行動…"
+		_set_skill_desc_plain("等待行動…")
 		use_skill_button.visible = false
 		use_skill_button.disabled = true
 		cancel_skill_button.disabled = true
@@ -1381,6 +1479,20 @@ func _run_enemy_turn() -> void:
 	if state.phase() != BattlePhase.Phase.ENEMY_TURN:
 		return
 	var enemy: Combatant = state.current_actor()
+	## 精英／頭目出手前再播一次意向（與格上預告一致）
+	if enemy != null and BattleState._is_telegraph_enemy(enemy):
+		var intent_line: String = state.intent_line_for(enemy)
+		if intent_line != "":
+			var ecell: Node = _cell_for(enemy)
+			if ecell != null and ecell.has_method("show_float_text"):
+				ecell.call("show_float_text", [
+					{"text": intent_line, "color": InkUI.KARMA},
+				], false)
+			hint_label.text = "%s：%s" % [enemy.display_name, intent_line]
+			await get_tree().create_timer(0.35).timeout
+			if token != _flow_token or state == null or state.is_ended():
+				_refresh_all()
+				return
 	var enemy_r: Dictionary = state.enemy_ai_act()
 	if enemy != null and not enemy_r.is_empty():
 		var tid: String = str(enemy_r.get("defender_id", ""))
@@ -1624,6 +1736,9 @@ func _sacrifice_victim_desc(actor: Combatant) -> String:
 
 
 func _on_unit_hovered(combatant: Combatant) -> void:
+	hovered_unit = combatant
+	if ui_mode == UiMode.PICK_TARGET and confirmed_skill != null:
+		_refresh_skill_panel()
 	if ui_mode != UiMode.PICK_SACRIFICE_VICTIM:
 		return
 	if combatant == null or not combatant.is_alive() or not combatant.is_ally():
@@ -1638,6 +1753,10 @@ func _on_unit_hovered(combatant: Combatant) -> void:
 
 
 func _on_unit_unhovered(combatant: Combatant) -> void:
+	if hovered_unit == combatant:
+		hovered_unit = null
+		if ui_mode == UiMode.PICK_TARGET and confirmed_skill != null:
+			_refresh_skill_panel()
 	if hovered_sacrifice_unit != combatant:
 		return
 	hovered_sacrifice_unit = null
@@ -1665,9 +1784,9 @@ func _on_skill_highlight(unit: Combatant, skill: SkillData) -> void:
 		return
 	ui_mode = UiMode.PICK_TARGET
 	if skill.is_self_cast():
-		hint_label.text = "「%s」——再點自身發動" % skill.skill_name
+		hint_label.text = "「%s」——再點自身發動（右鍵取消）" % skill.skill_name
 	else:
-		hint_label.text = "「%s」——淺色格為可選目標" % skill.skill_name
+		hint_label.text = "「%s」——淺色格為可選目標（右鍵取消）" % skill.skill_name
 	_refresh_all()
 
 
@@ -1679,6 +1798,55 @@ func _on_use_skill_pressed() -> void:
 	if actor == null:
 		return
 	_on_skill_highlight(actor, highlighted_skill)
+
+
+func _set_skill_desc_plain(plain: String) -> void:
+	if skill_desc == null:
+		return
+	skill_desc.clear()
+	skill_desc.append_text(plain)
+
+
+func _set_skill_desc_bbcode(bbcode: String) -> void:
+	if skill_desc == null:
+		return
+	skill_desc.clear()
+	skill_desc.append_text(bbcode)
+
+
+func _on_skill_desc_meta_hover(meta_v: Variant) -> void:
+	if skill_desc == null:
+		return
+	skill_desc.tooltip_text = SkillData.fx_tip(str(meta_v))
+
+
+func _on_skill_desc_meta_hover_end(_meta_v: Variant) -> void:
+	if skill_desc == null:
+		return
+	skill_desc.tooltip_text = ""
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.pressed and mb.button_index == MOUSE_BUTTON_RIGHT:
+			if _try_cancel_selection_by_right_click():
+				get_viewport().set_input_as_handled()
+
+
+func _try_cancel_selection_by_right_click() -> bool:
+	if state == null or state.is_ended() or ui_mode == UiMode.RESOLVING:
+		return false
+	if ui_mode in [
+		UiMode.PICK_TARGET, UiMode.PICK_MOVE,
+		UiMode.PICK_SACRIFICE_VICTIM, UiMode.PICK_BLOOD_PILL_TARGET,
+	]:
+		_on_cancel_skill_pressed()
+		return true
+	if highlighted_skill != null or confirmed_skill != null:
+		_on_cancel_skill_pressed()
+		return true
+	return false
 
 
 func _on_cancel_skill_pressed() -> void:

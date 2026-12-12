@@ -122,8 +122,10 @@ const STATUS_COUNTERSHOCK := "countershock"
 const STATUS_WINDUP := "windup"
 const STATUS_EXHAUST := "exhaust"
 const STATUS_WARD := "ward"
+## 調息守勢（與技能固防分開顯示）
+const STATUS_GUARD := "guard"
 const VULNERABLE_DAMAGE_BONUS: float = 0.25
-const FOCUS_DAMAGE_BONUS: float = 0.35
+const FOCUS_DAMAGE_BONUS: float = 0.28
 const BREAK_OUTGOING_PENALTY: float = 0.25
 const COUNTERSHOCK_ATK_MULT: float = 0.4
 const POISON_DAMAGE_PER_STACK: int = 1
@@ -217,7 +219,7 @@ func _init(
 	if stats.has("skills"):
 		_assign_skills(stats["skills"])
 	if skills.is_empty():
-		skills = [SkillData.make_attack("basic_strike", "普通攻擊", "對敵方單體造成攻擊傷害。")]
+		skills = [SkillData.make_attack("basic_strike", "普通攻擊", "一記無巧的擊打。")]
 
 
 func _assign_skills(raw: Variant) -> void:
@@ -360,7 +362,8 @@ func first_attack_skill() -> SkillData:
 func heart_demon_damage_bonus() -> float:
 	if not uses_heart_demon() or max_heart_demon <= 0:
 		return 0.0
-	return 0.3 * (float(heart_demon) / float(max_heart_demon))
+	## 滿條約 +22%（原 30%）；避免問心斬＋集氣＋會心疊到接近頭目半血
+	return 0.22 * (float(heart_demon) / float(max_heart_demon))
 
 
 func heart_demon_overload_self_damage() -> int:
@@ -453,6 +456,9 @@ func effective_defense() -> int:
 	var fort: Variant = get_status(STATUS_FORTIFY)
 	if fort != null:
 		d += int(fort.get("value", 0))
+	var guard: Variant = get_status(STATUS_GUARD)
+	if guard != null:
+		d += int(guard.get("value", 0))
 	return d
 
 
@@ -522,8 +528,18 @@ func status_labels() -> Array[Dictionary]:
 			STATUS_TAUNT:
 				out.append({"code": "嘲", "tip": "嘲諷：敵更易攻擊自己（剩%d回）" % int(s.get("turns", 0))})
 			STATUS_FORTIFY:
-				out.append({"code": "防", "tip": "固防：防禦+%d（剩%d回）" % [
-					int(s.get("value", 0)), int(s.get("turns", 0)),
+				var fv: int = int(s.get("value", 0))
+				if fv < 0:
+					out.append({"code": "甲", "tip": "破甲：防禦%d（剩%d回）" % [
+						fv, int(s.get("turns", 0)),
+					]})
+				else:
+					out.append({"code": "防", "tip": "固防：防禦+%d（剩%d回）" % [
+						fv, int(s.get("turns", 0)),
+					]})
+			STATUS_GUARD:
+				out.append({"code": "守", "tip": "守勢：防禦+%d（剩%d回；調息）" % [
+					int(s.get("value", BREATHE_FORTIFY_DEFENSE)), int(s.get("turns", 0)),
 				]})
 			STATUS_FOCUS:
 				out.append({"code": "氣", "tip": "集氣：造成傷害+%d%%（剩%d回）" % [
@@ -542,7 +558,7 @@ func status_labels() -> Array[Dictionary]:
 					COUNTERSHOCK_ATK_MULT * 100.0,
 				]})
 			STATUS_WINDUP:
-				out.append({"code": "蓄", "tip": "蓄力：下回合強技釋放"})
+				out.append({"code": "蓄", "tip": _windup_tip()})
 			STATUS_EXHAUST:
 				out.append({"code": "脫", "tip": "脫力：本動無法行動（剩%d回）" % int(s.get("turns", 0))})
 			STATUS_WARD:
@@ -550,8 +566,22 @@ func status_labels() -> Array[Dictionary]:
 					int(s.get("value", SAC_BODY_WARD_FLAT)), int(s.get("turns", 0)),
 				]})
 	if has_windup_pending() and not has_status(STATUS_WINDUP):
-		out.append({"code": "蓄", "tip": "蓄力：下回合強技釋放"})
+		out.append({"code": "蓄", "tip": _windup_tip()})
 	return out
+
+
+func _windup_tip() -> String:
+	if not has_windup_pending():
+		return "蓄力：下回合強技釋放"
+	var sid: String = str(windup_pending.get("skill_id", ""))
+	var tname: String = str(windup_pending.get("target_name", ""))
+	if tname == "":
+		tname = str(windup_pending.get("target_id", ""))
+	var sk: SkillData = get_skill(sid)
+	var skn: String = sk.skill_name if sk != null else sid
+	if tname == "":
+		return "蓄力「%s」：下回合釋放" % skn
+	return "蓄力「%s」→%s" % [skn, tname]
 
 
 func to_debug_dict() -> Dictionary:

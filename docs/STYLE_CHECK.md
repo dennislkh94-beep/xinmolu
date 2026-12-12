@@ -3,7 +3,7 @@
 > **用途**：重大改動前／合併前對照風格邊界。不符合者不應進主線，除非先修訂對應分冊並在 [`style/HISTORY.md`](style/HISTORY.md) 說明為何移動。  
 > **範圍**：東方黑暗修仙 × 暗黑地牢式壓力經營的 2D 驗證切片（Godot / GDScript）。  
 > **版本**：v0.5 · 多層分冊（本檔為薄入口）  
-> **姊妹檔**（不併入 style 樹）：[`COMBAT_MATH.md`](COMBAT_MATH.md)（數字）、[`DEV_PROGRESS.md`](DEV_PROGRESS.md)（勾選）、[`DUOJI.md`](DUOJI.md)（奪基規則）、[`GROWTH.md`](GROWTH.md)（角色成長／效能／異化槽）  
+> **姊妹檔**（不併入 style 樹）：[`COMBAT_MATH.md`](COMBAT_MATH.md)（數字）、[`DEV_PROGRESS.md`](DEV_PROGRESS.md)（勾選）、[`DUOJI.md`](DUOJI.md)（奪基規則）、[`GROWTH.md`](GROWTH.md)（角色成長／效能／異化槽）、[`DAO_BASES.md`](DAO_BASES.md)（道基驗收板）、[`P3_WEEKLY.md`](P3_WEEKLY.md)（PHASE 3 分週方向／驗收）  
 > **文案**：繁體。
 
 **Agent：先讀本檔路由，禁止預設整讀 `docs/style/`。**
@@ -32,8 +32,10 @@
 | **戰鬥 Agent** | `COMBAT` | 結算／回城 I/O → `EXPEDITION`；調參 → `COMBAT_MATH` | `PLOT`、`PRESENTATION`、`HISTORY` |
 | **小鎮 Agent** | `EXPEDITION`＋`DUOJI` | 成長／異化槽 → `GROWTH`；母題 → `CORE`；祭壇 UI 色 → `PRESENTATION` | `COMBAT` 全文、`PLOT`、`HISTORY` |
 | **成長／升級／效能** | [`GROWTH.md`](GROWTH.md) | 祭壇細節 → `DUOJI`；曲線數字 → `COMBAT_MATH` | 整棵 `style/` |
+| **道基設計／驗收** | [`DAO_BASES.md`](DAO_BASES.md) | 流程 → `DUOJI`；數字 → `COMBAT_MATH` | 整棵 `style/` |
 | **UI／套色** | `PRESENTATION` | — | 其餘 |
 | **敘事／章節節奏** | `PLOT`＋`CORE` | — | 戰鬥細則 |
+| **P3 探索分週** | [`P3_WEEKLY.md`](P3_WEEKLY.md) | 回城契約 → `EXPEDITION`；勾選 → `DEV_PROGRESS` | 整棵 `style/`、P4 成長 |
 | **邊界為何變成這樣** | `HISTORY` 對應日期列 | 再打開現行冊核對條文 | — |
 
 **硬規則**

@@ -9,8 +9,12 @@ const SHAKE_STRENGTH := 0.72
 const CRIT_HIT_STOP_SEC := 0.018
 const CRIT_HIT_STOP_SCALE := 0.12
 const LUNGE_DIST := 14.0
-const HIT_KNOCK := 8.0
+const HIT_KNOCK := 10.0
 const DODGE_SHIFT := 12.0
+## 受擊演出時長（須 ≥ unit_view.play_hit_react）
+const HIT_REACT_SEC := 0.22
+const DEATH_POP_SEC := 0.22
+
 
 var shake_host: Control = null
 var enabled: bool = true
@@ -112,6 +116,19 @@ func _is_support_result(result: Dictionary) -> bool:
 	return healed > 0 and int(result.get("damage_dealt", 0)) <= 0
 
 
+func _hit_cells_from_result(primary: Control, result: Dictionary) -> Array[Control]:
+	## 主目標＋hits[]／軍勢追擊（由 controller 預填 hit_cells 更準；此處保底）
+	var out: Array[Control] = []
+	if result.has("hit_cells") and result["hit_cells"] is Array:
+		for c in result["hit_cells"] as Array:
+			if c is Control and not out.has(c):
+				out.append(c as Control)
+		return out
+	if primary != null:
+		out.append(primary)
+	return out
+
+
 ## 依技能結果播演出；呼叫端應 await，再 _refresh。
 func play_skill_result(attacker_cell: Control, target_cell: Control, result: Dictionary) -> void:
 	if not enabled or result.is_empty():
@@ -132,14 +149,27 @@ func play_skill_result(attacker_cell: Control, target_cell: Control, result: Dic
 	if not killed and target_cell != null and target_cell.has_method("is_combatant_dead_visual"):
 		killed = bool(target_cell.call("is_combatant_dead_visual"))
 
+	var hit_cells: Array[Control] = _hit_cells_from_result(target_cell, result)
+	## 列傷／多段：任一 hit 有傷即播受擊
+	var any_hit_dmg: bool = dmg > 0
+	if result.has("hits") and result["hits"] is Array:
+		for h in result["hits"] as Array:
+			if h is Dictionary and int((h as Dictionary).get("damage_dealt", 0)) > 0:
+				any_hit_dmg = true
+				break
+	if result.has("junshi_followup") and result["junshi_followup"] is Dictionary:
+		if int((result["junshi_followup"] as Dictionary).get("damage_dealt", 0)) > 0:
+			any_hit_dmg = true
+
 	var dir := Vector2.RIGHT
-	if attacker_cell != null and target_cell != null:
-		dir = (target_cell.global_position - attacker_cell.global_position).normalized()
+	var aim: Control = target_cell if target_cell != null else (hit_cells[0] if not hit_cells.is_empty() else null)
+	if attacker_cell != null and aim != null:
+		dir = (aim.global_position - attacker_cell.global_position).normalized()
 		if dir.length_squared() < 0.01:
-			dir = Vector2.RIGHT if attacker_cell.global_position.x < target_cell.global_position.x else Vector2.LEFT
+			dir = Vector2.RIGHT if attacker_cell.global_position.x < aim.global_position.x else Vector2.LEFT
 
 	## 攻擊出手拉出
-	if attacker_cell != null and attacker_cell.has_method("play_lunge") and (dmg > 0 or dodged):
+	if attacker_cell != null and attacker_cell.has_method("play_lunge") and (any_hit_dmg or dodged):
 		attacker_cell.call("play_lunge", dir * LUNGE_DIST)
 
 	if dodged:
@@ -147,32 +177,36 @@ func play_skill_result(attacker_cell: Control, target_cell: Control, result: Dic
 		if target_cell != null and target_cell.has_method("play_dodge"):
 			target_cell.call("play_dodge", dir)
 		await get_tree().create_timer(0.18, true, false, true).timeout
-		_reset_cell_fx(attacker_cell)
-		_reset_cell_fx(target_cell)
+		## 閃避不硬 reset 受擊格，避免掐掉閃避 tween
 		return
 
-	if dmg > 0:
+	if any_hit_dmg:
 		var trauma_amt: float = 0.38 if is_crit else 0.28
 		if killed:
 			trauma_amt = 0.52 if is_crit else 0.42
 		add_trauma(trauma_amt)
-		if target_cell != null:
-			if target_cell.has_method("play_hit_react"):
-				target_cell.call("play_hit_react", dir * HIT_KNOCK, is_crit)
+		for cell in hit_cells:
+			if cell == null:
+				continue
+			if cell.has_method("play_hit_react"):
+				cell.call("play_hit_react", dir * HIT_KNOCK, is_crit or killed)
 			var burst_col: Color = InkUI.FLOAT_CRIT if is_crit else InkUI.FLOAT_DMG
-			spawn_ink_burst(target_cell.get_global_rect().get_center(), burst_col, 10 if is_crit else 6)
-			if killed and target_cell.has_method("play_death_pop"):
-				target_cell.call("play_death_pop")
+			spawn_ink_burst(cell.get_global_rect().get_center(), burst_col, 10 if is_crit else 6)
 		if is_crit:
 			await hit_stop_crit()
-		await get_tree().create_timer(0.22 if not killed else 0.32, true, false, true).timeout
-		_reset_cell_fx(attacker_cell)
-		_reset_cell_fx(target_cell)
+		## 等受擊 tween 跑完再播死亡／收勢（先前 0.14s 會掐掉回彈）
+		await get_tree().create_timer(HIT_REACT_SEC, true, false, true).timeout
+		if killed:
+			for cell in hit_cells:
+				if cell != null and cell.has_method("is_combatant_dead_visual") \
+						and bool(cell.call("is_combatant_dead_visual")) \
+						and cell.has_method("play_death_pop"):
+					cell.call("play_death_pop")
+			await get_tree().create_timer(DEATH_POP_SEC, true, false, true).timeout
+		## 不呼叫 reset_fx_pose：避免把未完成／已完成的受擊瞬間「彈回」看起來像沒播
 		return
 
 	await get_tree().create_timer(0.08, true, false, true).timeout
-	_reset_cell_fx(attacker_cell)
-	_reset_cell_fx(target_cell)
 
 
 func _play_support(caster_cell: Control, target_cell: Control, result: Dictionary) -> void:
@@ -196,9 +230,6 @@ func _play_support(caster_cell: Control, target_cell: Control, result: Dictionar
 	## 幾乎無震，避免像挨打
 	add_trauma(0.04)
 	await get_tree().create_timer(0.28, true, false, true).timeout
-	_reset_cell_fx(caster_cell)
-	if not same_cell:
-		_reset_cell_fx(recv)
 
 
 func play_breathe(actor_cell: Control) -> void:
@@ -212,9 +243,14 @@ func _reset_cell_fx(cell: Control) -> void:
 		cell.call("reset_fx_pose")
 
 
-func shutdown() -> void:
-	Engine.time_scale = 1.0
+func clear_shake() -> void:
 	trauma = 0.0
+	_shake_t = 0.0
 	if shake_host != null and _host_ready:
 		shake_host.position = _base_pos
 		shake_host.rotation = _base_rot
+
+
+func shutdown() -> void:
+	Engine.time_scale = 1.0
+	clear_shake()

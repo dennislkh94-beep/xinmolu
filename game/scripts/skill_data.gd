@@ -221,15 +221,17 @@ func ui_bracket_line(tag_label: String) -> String:
 	return "．".join(parts)
 
 
-## 負面附加詞 → 懸停說明（不含回合數細節時的概括）。
-static func negative_fx_tip(key: String) -> String:
+## 詞條懸停：含實際影響數值；數字後綴本身不加底線。
+static func fx_tip(key: String) -> String:
 	match key:
 		"易傷":
-			return "易傷：目標受到的傷害提高。"
+			return "易傷：目標受到傷害＋%d%%。" % int(Combatant.VULNERABLE_DAMAGE_BONUS * 100.0)
 		"破勢":
-			return "破勢：目標造成的傷害降低。"
+			return "破勢：目標造成傷害−%d%%。" % int(Combatant.BREAK_OUTGOING_PENALTY * 100.0)
+		"集氣":
+			return "集氣：自身造成傷害＋%d%%。" % int(Combatant.FOCUS_DAMAGE_BONUS * 100.0)
 		"上毒":
-			return "中毒：回合初依層數受到傷害。"
+			return "中毒：回合初每層造成 %d 傷害。" % Combatant.POISON_DAMAGE_PER_STACK
 		"破甲":
 			return "破甲：暫時降低目標防禦。"
 		"嘲諷":
@@ -238,74 +240,112 @@ static func negative_fx_tip(key: String) -> String:
 			return "脫力：暫時無法行動。"
 		"自傷":
 			return "自傷：施放時損耗自身氣血。"
+		"反震":
+			return "反震：下次受擊反彈攻擊×%.0f%%。" % (Combatant.COUNTERSHOCK_ATK_MULT * 100.0)
+		"固防":
+			return "固防：暫時提高防禦。"
+		"守勢":
+			return "守勢：調息後短暫提高防禦（防＋%d，%d 回）。" % [
+				Combatant.BREATHE_FORTIFY_DEFENSE, Combatant.BREATHE_FORTIFY_TURNS,
+			]
+		"軍勢":
+			return "軍勢：施放時有機率再攻另一敵；擊殺時機率更高。"
+		"蓄力":
+			return "蓄力：下回合才釋放強技。"
+		"心魔":
+			return "施放時增加自身心魔。"
 		_:
 			return key
 
 
+## 相容舊名
+static func negative_fx_tip(key: String) -> String:
+	return fx_tip(key)
+
+
 func collect_extra_effects() -> Array:
-	## [{key, text, negative}]
+	## [{key, word, suffix, hover}] word 可底線懸停；suffix（如 2回／+2層）不加
 	var out: Array = []
 	if self_heart_demon > 0:
-		out.append({"key": "心魔", "text": "自身心魔+%d" % self_heart_demon, "negative": false})
+		out.append({
+			"key": "心魔",
+			"word": "自身心魔",
+			"suffix": "+%d" % self_heart_demon,
+			"hover": true,
+		})
 	if self_hp_cost > 0:
-		out.append({"key": "自傷", "text": "自傷%d" % self_hp_cost, "negative": true})
+		out.append({
+			"key": "自傷",
+			"word": "自傷",
+			"suffix": "%d" % self_hp_cost,
+			"hover": true,
+		})
 	if junshi_enabled:
-		out.append({"key": "軍勢", "text": "軍勢追擊", "negative": false})
+		out.append({"key": "軍勢", "word": "軍勢追擊", "suffix": "", "hover": true})
 	if apply_vulnerable_turns > 0:
 		out.append({
 			"key": "易傷",
-			"text": "易傷%d回" % apply_vulnerable_turns,
-			"negative": true,
+			"word": "易傷",
+			"suffix": "%d回" % apply_vulnerable_turns,
+			"hover": true,
 		})
 	if apply_taunt_turns > 0:
 		out.append({
 			"key": "嘲諷",
-			"text": "嘲諷%d回" % apply_taunt_turns,
-			"negative": true,
+			"word": "嘲諷",
+			"suffix": "%d回" % apply_taunt_turns,
+			"hover": true,
 		})
 	if apply_fortify_turns > 0:
 		out.append({
 			"key": "固防",
-			"text": "防+%d（%d回）" % [fortify_defense, apply_fortify_turns],
-			"negative": false,
+			"word": "固防",
+			"suffix": "防+%d（%d回）" % [fortify_defense, apply_fortify_turns],
+			"hover": true,
 		})
 	if apply_focus_turns > 0:
 		out.append({
 			"key": "集氣",
-			"text": "集氣%d回" % apply_focus_turns,
-			"negative": false,
+			"word": "集氣",
+			"suffix": "%d回" % apply_focus_turns,
+			"hover": true,
 		})
 	if apply_poison_stacks > 0:
 		out.append({
 			"key": "上毒",
-			"text": "上毒+%d層" % apply_poison_stacks,
-			"negative": true,
+			"word": "上毒",
+			"suffix": "+%d層" % apply_poison_stacks,
+			"hover": true,
 		})
 	if apply_break_turns > 0:
 		out.append({
 			"key": "破勢",
-			"text": "破勢%d回" % apply_break_turns,
-			"negative": true,
+			"word": "破勢",
+			"suffix": "%d回" % apply_break_turns,
+			"hover": true,
 		})
 	if apply_armor_break_turns > 0:
 		out.append({
 			"key": "破甲",
-			"text": "破甲防−%d（%d回）" % [armor_break_defense, apply_armor_break_turns],
-			"negative": true,
+			"word": "破甲",
+			"suffix": "防−%d（%d回）" % [armor_break_defense, apply_armor_break_turns],
+			"hover": true,
 		})
 	if apply_countershock_stacks > 0:
 		out.append({
 			"key": "反震",
-			"text": "反震×%d" % apply_countershock_stacks,
-			"negative": false,
+			"word": "反震",
+			"suffix": "×%d" % apply_countershock_stacks,
+			"hover": true,
 		})
 	if requires_windup:
-		out.append({"key": "蓄力", "text": "需蓄力1回", "negative": false})
+		out.append({"key": "蓄力", "word": "需蓄力", "suffix": "1回", "hover": true})
 	if exhaust_after:
 		out.append({
 			"key": "脫力",
-			"text": "之後脫力%d回" % maxi(1, exhaust_turns),
-			"negative": true,
+			"word": "之後脫力",
+			"suffix": "%d回" % maxi(1, exhaust_turns),
+			"hover": true,
 		})
 	return out
 
@@ -345,7 +385,8 @@ func get_mechanics_description(
 	var extras: PackedStringArray = PackedStringArray()
 	for fx in collect_extra_effects():
 		if fx is Dictionary:
-			extras.append(str((fx as Dictionary).get("text", "")))
+			var d: Dictionary = fx
+			extras.append("%s%s" % [str(d.get("word", "")), str(d.get("suffix", ""))])
 	var extra_line: String = ("\n附加：" + "、".join(extras)) if not extras.is_empty() else ""
 	var row_line := _row_rule_line()
 	if row_line != "":
@@ -355,7 +396,7 @@ func get_mechanics_description(
 	return "%s%s%s" % [effect_line, extra_line, row_line]
 
 
-## 名冊詳情用：負面詞加底線＋url meta（懸停解說）。
+## 名冊詳情：僅詞幹底線＋url；數字後綴不加底線／不懸停。
 func get_mechanics_bbcode(
 	caster: Combatant = null,
 	defender: Combatant = null,
@@ -372,12 +413,13 @@ func get_mechanics_bbcode(
 		if not (fx_v is Dictionary):
 			continue
 		var fx: Dictionary = fx_v
-		var text := str(fx.get("text", ""))
-		if bool(fx.get("negative", false)):
-			var key := str(fx.get("key", text))
-			bits.append("[url=%s][u]%s[/u][/url]" % [key, text])
+		var word := str(fx.get("word", ""))
+		var suffix := str(fx.get("suffix", ""))
+		var key := str(fx.get("key", word))
+		if bool(fx.get("hover", false)) and word != "":
+			bits.append("[url=%s][u]%s[/u][/url]%s" % [key, word, suffix])
 		else:
-			bits.append(text)
+			bits.append("%s%s" % [word, suffix])
 	var extra_line: String = ("\n附加：" + "、".join(bits)) if not bits.is_empty() else ""
 	var row_line := _row_rule_line()
 	if row_line != "":
@@ -405,6 +447,15 @@ func _damage_preview_line(caster: Combatant, defender: Combatant) -> String:
 
 func get_full_description(caster: Combatant = null, defender: Combatant = null) -> String:
 	var mech := get_mechanics_description(caster, defender)
+	var flavor := description.strip_edges()
+	if flavor == "":
+		return mech
+	return "%s\n%s" % [mech, flavor]
+
+
+## 戰鬥技能欄：詞條底線＋url，供 RichTextLabel 懸停解釋。
+func get_full_description_bbcode(caster: Combatant = null, defender: Combatant = null) -> String:
+	var mech := get_mechanics_bbcode(caster, defender, true, true)
 	var flavor := description.strip_edges()
 	if flavor == "":
 		return mech

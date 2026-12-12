@@ -13,6 +13,7 @@ func _run_all() -> void:
 	failed += _expect("heal_costs_stones", _test_heal())
 	failed += _expect("duoji_unlocks_innate", _test_duoji())
 	failed += _expect("duoji_lengfeng_and_dup", _test_duoji_other_base())
+	failed += _expect("memorial_and_named_legacy", _test_memorial_and_named_legacy())
 	failed += _expect("gaiming_support_blocked", _test_gaiming_support_empty())
 	failed += _expect("gaiming_attack_ok", _test_gaiming_attack())
 	failed += _expect("gaiming_stub_base_blocked", _test_gaiming_stub_no_table())
@@ -69,6 +70,9 @@ func _test_seed_roster() -> bool:
 		and int(sword.get("attack_power", 0)) >= 6 ## 銳金天生 +1 攻
 		and bool(wounded.get("severely_wounded", false))
 		and str(wounded.get("innate_dao_base", "")) == gs.DAO_BASE_RUIJIN
+		and bool(wounded.get("is_anchor", false))
+		and str(wounded.get("anchor_key", "")) == "duanjin"
+		and gs.memorial.is_empty()
 	)
 
 
@@ -104,6 +108,7 @@ func _test_duoji() -> bool:
 	var r: Dictionary = gs.try_duoji(vid)
 	if not bool(r.get("ok", false)):
 		return false
+	var mem: Dictionary = gs.find_memorial(vid)
 	return (
 		innate == gs.DAO_BASE_RUIJIN
 		and str(r.get("dao_base", "")) == innate
@@ -112,6 +117,10 @@ func _test_duoji() -> bool:
 		and gs.dao_seeds.size() == before_seeds + 1
 		and gs.rumor >= 1
 		and gs.find_roster(vid).is_empty()
+		and str(mem.get("fate", "")) == "duoji"
+		and str(mem.get("display_name", "")) == str(e.get("display_name", ""))
+		and gs.duoji_count_total >= 1
+		and not gs.heavy_blow_log.is_empty()
 	)
 
 
@@ -146,6 +155,33 @@ func _test_duoji_other_base() -> bool:
 	return bool(r3.get("duplicate", false)) and str(r3.get("dao_base", "")) == gs.DAO_BASE_HOUTU
 
 
+func _test_memorial_and_named_legacy() -> bool:
+	var gs: Node = _gs()
+	gs.reset_new_game()
+	## 斷金錨點奪基 → 空位＋圖鑑來源
+	var r: Dictionary = gs.try_duoji("ally_sword_wounded")
+	if not bool(r.get("ok", false)):
+		return false
+	var mem: Dictionary = gs.find_memorial("ally_sword_wounded")
+	if str(mem.get("fate", "")) != "duoji" or not bool(mem.get("is_anchor", false)):
+		return false
+	if gs.anchor_key_of(mem) != "duanjin":
+		return false
+	gs.spirit_stones = 100
+	gs.dao_seeds = [{"quality": "常"}]
+	var id := str(gs.find_roster("ally_sword").get("id", ""))
+	var g: Dictionary = gs.try_gaiming(id, "smoke_pierce", "attack", gs.DAO_BASE_RUIJIN, 0)
+	if not bool(g.get("ok", false)):
+		return false
+	var e: Dictionary = gs.find_roster(id)
+	var alt: Dictionary = (e.get("skill_alterations", {}) as Dictionary).get("smoke_pierce", {}) as Dictionary
+	return (
+		str(g.get("source_name", "")) == "斷金"
+		and str(alt.get("source_name", "")) == "斷金"
+		and str(alt.get("source_id", "")) == "ally_sword_wounded"
+	)
+
+
 func _test_gaiming_support_empty() -> bool:
 	var gs: Node = _gs()
 	gs.reset_new_game()
@@ -158,6 +194,12 @@ func _test_gaiming_attack() -> bool:
 	var gs: Node = _gs()
 	gs.reset_new_game()
 	gs.unlocked_dao_bases = [gs.DAO_BASE_RUIJIN]
+	gs.dao_base_unlock_log = [{
+		"base": gs.DAO_BASE_RUIJIN,
+		"from_name": "青煙",
+		"from_id": "ally_sword",
+		"duplicate": false,
+	}]
 	gs.spirit_stones = 100
 	## 選索引 1（優），應留下劣
 	gs.dao_seeds = [{"quality": "劣"}, {"quality": "優"}]
@@ -174,6 +216,7 @@ func _test_gaiming_attack() -> bool:
 		and str((gs.dao_seeds[0] as Dictionary).get("quality", "")) == "劣"
 		and str(alt.get("dao_base", "")) == gs.DAO_BASE_RUIJIN
 		and str(r.get("seed_quality", "")) == "優"
+		and str(alt.get("source_name", "")) == "青煙"
 	)
 
 
@@ -348,6 +391,8 @@ func _test_wipe_removes_party() -> bool:
 		and gs.spirit_stones == stones0
 		and gs.rumor == rumor0 + 1
 		and not gs.find_roster("ally_alchemy").is_empty() ## 未出征者仍在
+		and str(gs.find_memorial("ally_sword").get("fate", "")) == "wipe"
+		and str(gs.find_memorial("ally_body").get("fate", "")) == "wipe"
 	)
 
 
@@ -429,6 +474,7 @@ func _test_voluntary_no_rumor() -> bool:
 		and gs.rumor == rumor0
 		and gs.find_roster("ally_alchemy").is_empty()
 		and str(r.get("msg", "")).contains("無流言")
+		and str(gs.find_memorial("ally_alchemy").get("fate", "")) == "voluntary"
 	)
 
 
@@ -451,11 +497,14 @@ func _test_hub_panels_and_duoji_beats() -> bool:
 	root.add_child(hub)
 	hub.open_panel(hub.PanelKind.ALTAR)
 	var gate_ok: bool = str(hub._altar_phase) == "gate" and hub._list_scroll != null and not hub._list_scroll.visible
-	hub._hudaolu_prologue_dismissed = true
+	## 跳過初次奪基殘頁，直接入工作區
+	gs.seen_duoji_prologue = true
 	if hub._lore_overlay != null:
 		hub._lore_overlay.visible = false
 	hub._enter_altar_work("duoji")
 	var work_ok: bool = str(hub._altar_phase) == "work" and hub._list_scroll.visible
+	## 開壇前不應自動跳殘頁
+	var no_auto_lore: bool = hub._lore_overlay == null or not hub._lore_overlay.visible
 	## 工作區不應再有奪基／改命雙鈕（標題列僅一子節點）
 	var no_dual_tabs: bool = hub._altar_tabs != null and hub._altar_tabs.get_child_count() == 1
 	var prev: Dictionary = gs.preview_duoji_outcome("ally_sword_wounded")
@@ -497,7 +546,7 @@ func _test_hub_panels_and_duoji_beats() -> bool:
 	gs.unlocked_dao_bases = [gs.DAO_BASE_RUIJIN]
 	if gs.dao_seeds.is_empty():
 		gs.dao_seeds.append({"quality": "常"})
-	hub._gaiming_prologue_dismissed = true
+	gs.seen_gaiming_prologue = true
 	hub._enter_altar_work("gaiming")
 	hub._select_entry("ally_sword")
 	var gaiming_direct: bool = (
@@ -505,12 +554,19 @@ func _test_hub_panels_and_duoji_beats() -> bool:
 		and (hub._confirm_overlay == null or not hub._confirm_overlay.visible)
 		and str(hub._altar_mode) == "gaiming"
 	)
+	## 道種改在技能確認畫面選；先開確認再開匣
+	hub._open_gaiming_skill_confirm("smoke_pierce", "attack", "殘影刺")
+	var confirm_ok: bool = hub._confirm_overlay != null and hub._confirm_overlay.visible
 	hub._open_seed_picker()
 	var seed_popup_ok: bool = hub._seed_overlay != null and hub._seed_overlay.visible
+	## 殘頁匣只收真正殘頁；來源／改命完成不進匣
+	hub._show_lore_popup("dao_銳金", "護道錄 · 銳金", "測試", Callable(), false)
+	var frag_clean: bool = hub._lore_fragments.is_empty()
 	hub.queue_free()
 	return (
-		gate_ok and work_ok and no_dual_tabs and ok_label_ok
-		and prev.has("dao_base") and gaiming_direct and seed_popup_ok
+		gate_ok and work_ok and no_dual_tabs and ok_label_ok and no_auto_lore
+		and prev.has("dao_base") and gaiming_direct and confirm_ok
+		and seed_popup_ok and frag_clean
 	)
 
 

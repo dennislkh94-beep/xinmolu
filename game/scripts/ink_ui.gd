@@ -52,6 +52,17 @@ const SACRIFICE_BTN_TEXT := Color("F5EDE8")
 
 const DIVIDER := Color("6A4038")
 
+## 城鎮地標／奪基確認層（僅 hub；禁止套到戰鬥獻祭鈕／格子）
+const LANDMARK_AFTERMATH_BADGE := Color("A85A52")
+const LANDMARK_SOFT_BG := Color("E0DBD2")
+const LANDMARK_SOFT_BORDER := Color("B8B2A8")
+const LANDMARK_BAND_LABEL := Color("4A5E62")
+## 建議最小尺寸：祭壇主視覺 ≈1.5–2× 日常格
+const LANDMARK_MIN_DAILY := Vector2(128, 148)
+const LANDMARK_MIN_AFTERMATH := Vector2(136, 156)
+const LANDMARK_MIN_ALTAR := Vector2(220, 210)
+const LANDMARK_MIN_DEPART := Vector2(168, 168)
+
 const LOG_ALLY := "#2A5A52"
 const LOG_ENEMY := "#8B3E32"
 const LOG_MUTED := "#6E736F"

@@ -42,21 +42,21 @@ var _gaiming_skill: String = ""
 var _gaiming_tag: String = ""
 var _gaiming_skill_name: String = ""
 var _gaiming_seed_index: int = 0 ## 改命選用的道種索引（庫存陣列）
+var _gaiming_pick_base: String = "" ## 改命右欄選定道基（確認後生效）
 var _recruit_pick_index: int = -1
 var _recruit_stock_bar: PanelContainer
 var _recruit_stock_lbl: Label
 var _return_overlay: PanelContainer
 var _return_body: RichTextLabel
 var _duoji_beat: int = 0 ## 1其人 2落墨 3合卷
-var _hudaolu_prologue_dismissed: bool = false
-var _gaiming_prologue_dismissed: bool = false
 var _lore_btn: Button
 var _lore_overlay: PanelContainer
 var _lore_title: Label
 var _lore_body: RichTextLabel
 var _lore_extra: VBoxContainer
 var _lore_on_dismiss: Callable = Callable()
-var _lore_fragments: Array = [] ## [{id,title,body}]
+var _lore_fragments: Array = [] ## [{id,title,body}] 僅真正殘頁（初次奪基／改命）
+var _lore_archive_mode: bool = false ## 匣列表中；重讀勿在按鈕回呼裡 free
 var _seed_overlay: PanelContainer
 var _seed_grid: GridContainer
 var _seed_hint: Label
@@ -71,6 +71,8 @@ var _echo_label: Label
 var _hudaolu_panel: PanelContainer
 var _hudaolu_list: GridContainer
 var _hudaolu_empty: Label
+var _altar_side_title: Label
+var _altar_side_footer: VBoxContainer
 var _duoji_portrait: PanelContainer
 var _duoji_portrait_title: Label
 var _duoji_portrait_sub: Label
@@ -191,7 +193,7 @@ func _build_chrome() -> void:
 	var margin := MarginContainer.new()
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	margin.add_theme_constant_override("margin_left", 16)
-	margin.add_theme_constant_override("margin_right", 16)
+	margin.add_theme_constant_override("margin_right", 22) ## 避開捲軸／右緣裁切
 	margin.add_theme_constant_override("margin_top", 12)
 	margin.add_theme_constant_override("margin_bottom", 12)
 	card.add_child(margin)
@@ -246,10 +248,14 @@ func _build_chrome() -> void:
 	_list_scroll.size_flags_stretch_ratio = 0.42
 	_list_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	split.add_child(_list_scroll)
+	var list_pad := MarginContainer.new()
+	list_pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list_pad.add_theme_constant_override("margin_right", 10)
+	_list_scroll.add_child(list_pad)
 	_list = VBoxContainer.new()
 	_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_list.add_theme_constant_override("separation", 4)
-	_list_scroll.add_child(_list)
+	list_pad.add_child(_list)
 
 	_detail_scroll = ScrollContainer.new()
 	_detail_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -258,10 +264,15 @@ func _build_chrome() -> void:
 	_detail_scroll.custom_minimum_size = Vector2(420, 200)
 	_detail_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	split.add_child(_detail_scroll)
+	var detail_pad := MarginContainer.new()
+	detail_pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	detail_pad.add_theme_constant_override("margin_right", 14) ## 名冊／招賢詳情不貼捲軸
+	detail_pad.add_theme_constant_override("margin_left", 2)
+	_detail_scroll.add_child(detail_pad)
 	_detail_content = VBoxContainer.new()
 	_detail_content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_detail_content.add_theme_constant_override("separation", 10)
-	_detail_scroll.add_child(_detail_content)
+	detail_pad.add_child(_detail_content)
 
 	_altar_board = VBoxContainer.new()
 	_altar_board.visible = false
@@ -324,7 +335,7 @@ func _build_chrome() -> void:
 	cv.add_child(_recruit_stock_bar)
 	var stock_m := MarginContainer.new()
 	stock_m.add_theme_constant_override("margin_left", 10)
-	stock_m.add_theme_constant_override("margin_right", 10)
+	stock_m.add_theme_constant_override("margin_right", 14)
 	stock_m.add_theme_constant_override("margin_top", 6)
 	stock_m.add_theme_constant_override("margin_bottom", 6)
 	_recruit_stock_bar.add_child(stock_m)
@@ -345,7 +356,7 @@ func _build_chrome() -> void:
 
 
 func _build_hudaolu_panel() -> void:
-	## 規劃約 20 格：雙欄捲動，單格緊湊
+	## 規劃約 20 格：雙欄捲動；改命工作區改為分職業選基
 	_hudaolu_panel = PanelContainer.new()
 	_hudaolu_panel.custom_minimum_size = Vector2(200, 0)
 	_hudaolu_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -364,17 +375,17 @@ func _build_hudaolu_panel() -> void:
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 6)
 	m.add_child(v)
-	var title := Label.new()
-	title.text = "護道錄"
-	InkUI.apply_label_font(title, 14, true, InkUI.DUOJI)
-	v.add_child(title)
+	_altar_side_title = Label.new()
+	_altar_side_title.text = "護道錄"
+	InkUI.apply_label_font(_altar_side_title, 14, true, InkUI.DUOJI)
+	v.add_child(_altar_side_title)
 	_hudaolu_count_lbl = Label.new()
 	_hudaolu_count_lbl.text = "已錄 0／%d" % HUDAOLU_CAPACITY
 	InkUI.apply_label_font(_hudaolu_count_lbl, 10, false, InkUI.MUTED)
 	v.add_child(_hudaolu_count_lbl)
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.custom_minimum_size = Vector2(0, 280) ## ~10 列×雙欄 ≈ 20 格可視／捲動
+	scroll.custom_minimum_size = Vector2(0, 240)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	v.add_child(scroll)
 	_hudaolu_list = GridContainer.new()
@@ -388,15 +399,46 @@ func _build_hudaolu_panel() -> void:
 	_hudaolu_empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	InkUI.apply_label_font(_hudaolu_empty, 11, false, InkUI.MUTED)
 	_hudaolu_list.add_child(_hudaolu_empty)
+	_altar_side_footer = VBoxContainer.new()
+	_altar_side_footer.add_theme_constant_override("separation", 6)
+	v.add_child(_altar_side_footer)
 
 
-func _refresh_hudaolu_panel(highlight_base: String = "") -> void:
+func _clear_hudaolu_list() -> void:
 	if _hudaolu_list == null:
 		return
 	while _hudaolu_list.get_child_count() > 0:
 		var c: Node = _hudaolu_list.get_child(0)
 		_hudaolu_list.remove_child(c)
-		c.free()
+		c.queue_free()
+
+
+func _clear_altar_side_footer() -> void:
+	if _altar_side_footer == null:
+		return
+	while _altar_side_footer.get_child_count() > 0:
+		var c: Node = _altar_side_footer.get_child(0)
+		_altar_side_footer.remove_child(c)
+		c.queue_free()
+
+
+func _refresh_altar_side_panel(highlight_base: String = "") -> void:
+	## 改命工作區：右欄＝分職業選基；其餘＝護道錄
+	if _altar_phase == "work" and _altar_mode == "gaiming":
+		_refresh_gaiming_base_side()
+	else:
+		_refresh_hudaolu_panel(highlight_base)
+
+
+func _refresh_hudaolu_panel(highlight_base: String = "") -> void:
+	if _hudaolu_list == null:
+		return
+	if _altar_side_title != null:
+		_altar_side_title.text = "護道錄"
+		InkUI.apply_label_font(_altar_side_title, 14, true, InkUI.DUOJI)
+	_clear_altar_side_footer()
+	_clear_hudaolu_list()
+	_hudaolu_list.columns = 2
 	var bases: Array = []
 	for b in GameSession.unlocked_dao_bases:
 		var name_b := str(b)
@@ -423,6 +465,116 @@ func _refresh_hudaolu_panel(highlight_base: String = "") -> void:
 		return
 	for name_b in bases:
 		_hudaolu_list.add_child(_make_hudaolu_chip(str(name_b), str(name_b) == highlight_base))
+
+
+func _ensure_gaiming_pick_base() -> void:
+	if _gaiming_pick_base != "" and GameSession.is_dao_unlocked(_gaiming_pick_base):
+		if GameSession.has_gaiming_table(_gaiming_pick_base):
+			return
+	_gaiming_pick_base = GameSession.default_gaiming_dao_base()
+
+
+func _refresh_gaiming_base_side() -> void:
+	## 右欄：分職業列出已解鎖道基；確認鈕鎖定本回合改命用基
+	if _hudaolu_list == null:
+		return
+	_ensure_gaiming_pick_base()
+	if _altar_side_title != null:
+		_altar_side_title.text = "選用道基"
+		InkUI.apply_label_font(_altar_side_title, 14, true, InkUI.XINMO)
+	if _hudaolu_count_lbl != null:
+		_hudaolu_count_lbl.text = (
+			"點選後按確認。現用「%s」" % _gaiming_pick_base
+			if _gaiming_pick_base != ""
+			else "尚無可刻之道基"
+		)
+	_clear_hudaolu_list()
+	_clear_altar_side_footer()
+	_hudaolu_list.columns = 1
+
+	var by_path: Dictionary = {}
+	for b in GameSession.unlocked_dao_bases:
+		var base := str(b)
+		var path := GameSession.dao_path_of_base(base)
+		if path == "":
+			path = "其他"
+		if not by_path.has(path):
+			by_path[path] = []
+		(by_path[path] as Array).append(base)
+
+	var path_order: Array = [
+		Combatant.DAO_SWORD, Combatant.DAO_BODY, Combatant.DAO_ALCHEMY, "其他",
+	]
+	var any := false
+	for path in path_order:
+		if not by_path.has(path):
+			continue
+		var bases: Array = by_path[path] as Array
+		if bases.is_empty():
+			continue
+		any = true
+		var path_lbl := Label.new()
+		path_lbl.text = str(path)
+		InkUI.apply_label_font(path_lbl, 11, true, InkUI.SECONDARY)
+		_hudaolu_list.add_child(path_lbl)
+		for base_v in bases:
+			var base := str(base_v)
+			var table_ok := GameSession.has_gaiming_table(base)
+			var btn := Button.new()
+			btn.text = base if table_ok else "%s（無異化表）" % base
+			btn.disabled = not table_ok
+			btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			InkUI.apply_button_font(btn, 12, InkUI.INK if table_ok else InkUI.MUTED)
+			var selected := table_ok and base == _gaiming_pick_base
+			if table_ok:
+				_style_hover_button(
+					btn,
+					InkUI.XINMO.lightened(0.45) if selected else InkUI.BG,
+					InkUI.XINMO if selected else InkUI.STROKE
+				)
+				var cap := base
+				btn.pressed.connect(func() -> void:
+					_gaiming_pick_base = cap
+					_refresh_gaiming_base_side()
+					_refresh_altar_gaiming_skills()
+				)
+			else:
+				btn.add_theme_stylebox_override(
+					"disabled",
+					InkUI.button_style(InkUI.UTILITY_DISABLED, InkUI.UTILITY_DISABLED_BORDER)
+				)
+			_hudaolu_list.add_child(btn)
+
+	if not any:
+		var empty := Label.new()
+		empty.text = "卷上無基，無可選。"
+		empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		InkUI.apply_label_font(empty, 11, false, InkUI.MUTED)
+		_hudaolu_list.add_child(empty)
+
+	var confirm := Button.new()
+	confirm.text = (
+		"確認用「%s」" % _gaiming_pick_base
+		if _gaiming_pick_base != ""
+		else "無可確認"
+	)
+	confirm.disabled = _gaiming_pick_base == ""
+	confirm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	InkUI.apply_button_font(confirm, 13)
+	if not confirm.disabled:
+		confirm.add_theme_stylebox_override(
+			"normal", InkUI.button_style(InkUI.XINMO.lightened(0.35), InkUI.XINMO)
+		)
+		confirm.pressed.connect(func() -> void:
+			_flash_echo("改命將刻「%s」。" % _gaiming_pick_base)
+		)
+	else:
+		confirm.add_theme_stylebox_override(
+			"disabled",
+			InkUI.button_style(InkUI.UTILITY_DISABLED, InkUI.UTILITY_DISABLED_BORDER)
+		)
+	_altar_side_footer.add_child(confirm)
 
 
 func _make_hudaolu_chip(name_b: String, is_new: bool) -> Button:
@@ -547,32 +699,56 @@ func _build_lore_overlay() -> void:
 	row.add_child(ok)
 
 
+func _is_true_lore_fragment(id: String) -> bool:
+	return id == LORE_HUDAOLU or id == LORE_GAIMING
+
+
 func _remember_lore_fragment(id: String, title: String, body: String) -> void:
+	if not _is_true_lore_fragment(id):
+		return
 	for f in _lore_fragments:
 		if f is Dictionary and str(f.get("id", "")) == id:
 			return
 	_lore_fragments.append({"id": id, "title": title, "body": body})
 
 
+func _clear_lore_extra() -> void:
+	while _lore_extra.get_child_count() > 0:
+		var c: Node = _lore_extra.get_child(0)
+		_lore_extra.remove_child(c)
+		c.queue_free()
+
+
 func _show_lore_popup(
 	id: String,
 	title: String,
 	body_bbcode: String,
-	on_dismiss: Callable = Callable()
+	on_dismiss: Callable = Callable(),
+	remember: bool = true
 ) -> void:
-	_remember_lore_fragment(id, title, body_bbcode)
+	_lore_archive_mode = false
+	if remember:
+		_remember_lore_fragment(id, title, body_bbcode)
 	_lore_on_dismiss = on_dismiss
 	_lore_title.text = title
 	_lore_body.text = body_bbcode
-	while _lore_extra.get_child_count() > 0:
-		var c: Node = _lore_extra.get_child(0)
-		_lore_extra.remove_child(c)
-		c.free()
+	_clear_lore_extra()
+	_lore_overlay.visible = true
+
+
+## 匣內重讀：勿在按鈕 pressed 回呼裡清掉按鈕本體（會卡住）。
+func _reread_lore_fragment(id: String, title: String, body: String) -> void:
+	_lore_archive_mode = false
+	_lore_on_dismiss = Callable()
+	_lore_title.text = title
+	_lore_body.text = body
+	_clear_lore_extra()
 	_lore_overlay.visible = true
 
 
 func _on_lore_dismiss() -> void:
 	_lore_overlay.visible = false
+	_lore_archive_mode = false
 	var cb := _lore_on_dismiss
 	_lore_on_dismiss = Callable()
 	if cb.is_valid():
@@ -581,13 +757,11 @@ func _on_lore_dismiss() -> void:
 
 func _on_lore_archive_pressed() -> void:
 	_lore_on_dismiss = Callable()
-	while _lore_extra.get_child_count() > 0:
-		var c: Node = _lore_extra.get_child(0)
-		_lore_extra.remove_child(c)
-		c.free()
+	_lore_archive_mode = true
+	_clear_lore_extra()
 	_lore_title.text = "過往殘頁"
 	if _lore_fragments.is_empty():
-		_lore_body.text = "匣中尚無殘頁。\n上壇、改命時，錄會自己落下墨痕。"
+		_lore_body.text = "匣中尚無殘頁。\n初次奪基或改命時，錄會自己落下墨痕。"
 		_lore_overlay.visible = true
 		return
 	_lore_body.text = "點選一頁重讀。這些不是說明書，是錄上自己掉下的紙。"
@@ -606,7 +780,8 @@ func _on_lore_archive_pressed() -> void:
 		var ftitle := str(frag.get("title", ""))
 		var fbody := str(frag.get("body", ""))
 		btn.pressed.connect(func() -> void:
-			_show_lore_popup(fid, ftitle, fbody)
+			## deferred：避開在按鈕回呼內 queue_free 自身
+			call_deferred("_reread_lore_fragment", fid, ftitle, fbody)
 		)
 		_lore_extra.add_child(btn)
 	_lore_overlay.visible = true
@@ -631,15 +806,37 @@ func _gaiming_prologue_text() -> String:
 	)
 
 
-func _popup_hudaolu_prologue_if_needed() -> void:
-	if _hudaolu_prologue_dismissed:
-		return
+func _popup_duoji_prologue_if_needed() -> bool:
+	## 僅初次入奪基；回傳是否正在擋流程
+	if GameSession.seen_duoji_prologue:
+		return false
 	_show_lore_popup(
 		LORE_HUDAOLU,
 		"《護道錄》殘頁",
 		_hudaolu_prologue_text(),
-		func() -> void: _hudaolu_prologue_dismissed = true
+		func() -> void:
+			GameSession.seen_duoji_prologue = true
+			_altar_phase = "work"
+			_altar_mode = "duoji"
+			_rebuild_panel()
 	)
+	return true
+
+
+func _popup_gaiming_prologue_if_needed() -> bool:
+	if GameSession.seen_gaiming_prologue:
+		return false
+	_show_lore_popup(
+		LORE_GAIMING,
+		"《護道錄》殘頁 · 改命",
+		_gaiming_prologue_text(),
+		func() -> void:
+			GameSession.seen_gaiming_prologue = true
+			_altar_phase = "work"
+			_altar_mode = "gaiming"
+			_rebuild_panel()
+	)
+	return true
 
 
 func _open_dao_origin_popup(base: String) -> void:
@@ -647,6 +844,8 @@ func _open_dao_origin_popup(base: String) -> void:
 	var entry: Dictionary = GameSession.describe_dao_base_entry(base)
 	var passive: Dictionary = GameSession.innate_passive_info(base)
 	var catalog := GameSession.format_dao_base_block(entry)
+	var srcs: PackedStringArray = entry.get("sources", PackedStringArray()) as PackedStringArray
+	var src_line := "、".join(srcs) if not srcs.is_empty() else "（佚名）"
 	var body := (
 		"%s\n\n"
 		+ "體質殘響：%s\n%s\n\n"
@@ -657,7 +856,8 @@ func _open_dao_origin_popup(base: String) -> void:
 		str(passive.get("summary", "")),
 		InkUI.LOG_MUTED,
 	]
-	_show_lore_popup("dao_" + base, "護道錄 · %s" % base, body)
+	## 來源窗≠殘頁：不進殘頁匣、不擋下次入壇
+	_show_lore_popup("dao_" + base, "護道錄 · %s" % base, body, Callable(), false)
 	var art := PanelContainer.new()
 	art.custom_minimum_size = Vector2(0, 88)
 	art.add_theme_stylebox_override(
@@ -665,12 +865,28 @@ func _open_dao_origin_popup(base: String) -> void:
 		InkUI.panel_style(Color(0.75, 0.73, 0.68, 0.5), InkUI.STROKE, 4)
 	)
 	var al := Label.new()
-	al.text = "來源角色立繪／傷魔態佔位"
+	al.text = "奪自 · %s" % src_line
 	al.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	al.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	InkUI.apply_label_font(al, 12, false, InkUI.MUTED)
+	InkUI.apply_label_font(al, 12, false, InkUI.DUOJI)
 	art.add_child(al)
 	_lore_extra.add_child(art)
+
+
+func _flash_echo(msg: String) -> void:
+	if _echo_label == null or _echo_overlay == null:
+		return
+	_echo_label.text = msg
+	_echo_overlay.visible = true
+	_echo_overlay.modulate = Color(1, 1, 1, 1)
+	var tw := create_tween()
+	tw.tween_interval(1.4)
+	tw.tween_property(_echo_overlay, "modulate:a", 0.0, 0.4)
+	tw.tween_callback(func() -> void:
+		if _echo_overlay != null:
+			_echo_overlay.visible = false
+			_echo_overlay.modulate = Color(1, 1, 1, 1)
+	)
 
 
 func _build_echo_overlay() -> void:
@@ -805,11 +1021,16 @@ func _build_confirm_dialog() -> void:
 	_confirm_scroll = ScrollContainer.new()
 	_confirm_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_confirm_scroll.custom_minimum_size = Vector2(0, 360)
+	_confirm_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	v.add_child(_confirm_scroll)
+	var confirm_pad := MarginContainer.new()
+	confirm_pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	confirm_pad.add_theme_constant_override("margin_right", 12)
+	_confirm_scroll.add_child(confirm_pad)
 	_confirm_content = VBoxContainer.new()
 	_confirm_content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_confirm_content.add_theme_constant_override("separation", 10)
-	_confirm_scroll.add_child(_confirm_content)
+	confirm_pad.add_child(_confirm_content)
 
 	var row := HBoxContainer.new()
 	row.alignment = BoxContainer.ALIGNMENT_END
@@ -1376,8 +1597,8 @@ func _rebuild_panel() -> void:
 	match _kind:
 		PanelKind.ROSTER:
 			_title.text = "名冊"
-			_body.text = "寄居於此的棄徒。點名可看詳情。"
-			_fill_roster_list(GameSession.roster)
+			_body.text = "在冊可編隊；下方空位為奪基／殉隊／失踪者（只讀）。"
+			_fill_roster_with_memorial()
 		PanelKind.CAVE:
 			_title.text = "鎮魔窟"
 			_body.text = "入魔歸來者關押於此。要奪其道基，請上〔逆命〕祭道壇——不在窟內動手。"
@@ -1443,10 +1664,39 @@ func _fill_roster_list(entries: Array) -> void:
 		_list.add_child(_roster_row(e as Dictionary))
 
 
+func _fill_roster_with_memorial() -> void:
+	_sync_list_width()
+	var living: Array = GameSession.roster
+	if living.is_empty() and GameSession.memorial.is_empty():
+		var empty := Label.new()
+		empty.text = "（空）"
+		InkUI.apply_label_font(empty, 13, false, InkUI.MUTED)
+		_list.add_child(empty)
+		return
+	if not living.is_empty():
+		var live_h := Label.new()
+		live_h.text = "〔在冊〕"
+		InkUI.apply_label_font(live_h, 11, true, InkUI.SECONDARY)
+		_list.add_child(live_h)
+		for e in living:
+			if e is Dictionary:
+				_list.add_child(_roster_row(e as Dictionary))
+	if not GameSession.memorial.is_empty():
+		var mem_h := Label.new()
+		mem_h.text = "〔空位〕"
+		InkUI.apply_label_font(mem_h, 11, true, InkUI.MUTED)
+		_list.add_child(mem_h)
+		for m in GameSession.memorial:
+			if m is Dictionary:
+				_list.add_child(_memorial_row(m as Dictionary))
+
+
 func _roster_row(e: Dictionary) -> Button:
 	var id := str(e.get("id", ""))
 	var btn := Button.new()
 	var flags: PackedStringArray = PackedStringArray()
+	if GameSession.is_anchor_entry(e):
+		flags.append("契")
 	if bool(e.get("severely_wounded", false)):
 		flags.append("傷")
 	if bool(e.get("possessed_return", false)):
@@ -1467,11 +1717,39 @@ func _roster_row(e: Dictionary) -> Button:
 	InkUI.apply_button_font(btn, 11)
 	var bg := InkUI.BG
 	var bd := InkUI.STROKE
+	if GameSession.is_anchor_entry(e):
+		bd = InkUI.DUOJI
 	if _kind == PanelKind.ALTAR and _altar_mode == "gaiming" and id == _gaiming_char:
 		bg = InkUI.XINMO.lightened(0.55)
 		bd = InkUI.XINMO
 	btn.add_theme_stylebox_override("normal", InkUI.button_style(bg, bd))
 	btn.pressed.connect(func() -> void: _select_entry(id))
+	return btn
+
+
+func _memorial_row(e: Dictionary) -> Button:
+	var id := str(e.get("id", ""))
+	var fate := GameSession.fate_label(str(e.get("fate", "")))
+	var btn := Button.new()
+	var anchor_mark := "契·" if bool(e.get("is_anchor", false)) else ""
+	btn.text = "%s%s\n空位·%s·%s" % [
+		anchor_mark,
+		str(e.get("display_name", id)),
+		fate,
+		str(e.get("innate_dao_base", "？")),
+	]
+	btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn.clip_text = true
+	btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	btn.custom_minimum_size = Vector2(0, 44)
+	InkUI.apply_button_font(btn, 11, InkUI.MUTED)
+	btn.add_theme_stylebox_override(
+		"normal",
+		InkUI.button_style(InkUI.BG.darkened(0.04), InkUI.MUTED)
+	)
+	var mem_id := id
+	btn.pressed.connect(func() -> void: _show_memorial_detail(mem_id))
 	return btn
 
 
@@ -1492,6 +1770,52 @@ func _select_entry(id: String) -> void:
 		_refresh_altar_gaiming_skills()
 		return
 	_show_roster_detail(GameSession.find_roster(id))
+
+
+func _show_memorial_detail(id: String) -> void:
+	_selected_id = id
+	var e := GameSession.find_memorial(id)
+	_clear_detail()
+	if e.is_empty():
+		_set_detail_message("（空位未記）")
+		return
+	var name_lbl := Label.new()
+	name_lbl.text = str(e.get("display_name", id))
+	InkUI.apply_label_font(name_lbl, 18, true, InkUI.MUTED)
+	_detail_content.add_child(name_lbl)
+	var fate_l := Label.new()
+	fate_l.text = "結局：%s%s" % [
+		GameSession.fate_label(str(e.get("fate", ""))),
+		" · 契" if bool(e.get("is_anchor", false)) else "",
+	]
+	InkUI.apply_label_font(fate_l, 13, true, InkUI.DUOJI)
+	_detail_content.add_child(fate_l)
+	var head := Label.new()
+	head.text = "%s · 天生「%s」 · 出征 %d · 交戰 %d" % [
+		str(e.get("dao_path", "")),
+		str(e.get("innate_dao_base", "？")),
+		int(e.get("expeditions", 0)),
+		int(e.get("battles", 0)),
+	]
+	head.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	InkUI.apply_label_font(head, 12, false, InkUI.SECONDARY)
+	_detail_content.add_child(head)
+	var origin := str(e.get("origin_line", ""))
+	if origin != "":
+		var ol := Label.new()
+		ol.text = origin
+		ol.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		InkUI.apply_label_font(ol, 12, false, InkUI.INK)
+		_detail_content.add_child(ol)
+	var echo := Label.new()
+	echo.text = str(e.get("echo", ""))
+	echo.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	InkUI.apply_label_font(echo, 12, false, InkUI.MUTED)
+	_detail_content.add_child(echo)
+	var note := Label.new()
+	note.text = "空位不可編隊、不可療傷——只留帳本。"
+	InkUI.apply_label_font(note, 11, false, InkUI.MUTED)
+	_detail_content.add_child(note)
 
 
 func _open_duoji_confirm(id: String) -> void:
@@ -1524,12 +1848,17 @@ func _duoji_beat_heading(beat: int) -> String:
 			return "合卷"
 
 
+func _duoji_is_anchor_special(e: Dictionary) -> bool:
+	## 有專稿的錨點（目前：斷金）；其餘錨點／寄居者走模板
+	return GameSession.anchor_key_of(e) == "duanjin"
+
+
 func _duoji_is_duanjin(e: Dictionary) -> bool:
-	return str(e.get("plot_key", "")) == "duanjin" or str(e.get("id", "")) == "ally_sword_wounded"
+	return _duoji_is_anchor_special(e)
 
 
 func _duoji_prose_for_beat(beat: int, e: Dictionary, prev: Dictionary) -> String:
-	if _duoji_is_duanjin(e):
+	if _duoji_is_anchor_special(e):
 		match beat:
 			1:
 				return _duoji_prose_duanjin_person(e, prev)
@@ -1755,8 +2084,9 @@ func _open_gaiming_skill_confirm(sid: String, tag_key: String, sname: String) ->
 	_gaiming_skill = sid
 	_gaiming_tag = tag_key
 	_gaiming_skill_name = sname
+	_ensure_gaiming_pick_base()
 	var diff: Dictionary = GameSession.preview_skill_gaiming_diff(
-		_gaiming_char, sid, tag_key
+		_gaiming_char, sid, tag_key, _gaiming_pick_base
 	)
 	if not bool(diff.get("ok", false)):
 		_refresh_altar_gaiming_skills()
@@ -1772,6 +2102,41 @@ func _open_gaiming_skill_confirm(sid: String, tag_key: String, sname: String) ->
 		"gaiming"
 	)
 	_build_gaiming_skill_compare(diff)
+	_refresh_gaiming_confirm_ok_state(already)
+
+
+func _refresh_gaiming_confirm_ok_state(already: bool) -> void:
+	## 無道種→灰鈕不可按；靈石不足→可看但懸停提示；未解鎖基機制上不會進此窗
+	if _confirm_ok_btn == null:
+		return
+	if already:
+		_confirm_ok_btn.disabled = false
+		_confirm_ok_btn.tooltip_text = ""
+		return
+	var stone_need := GameSession.GAIMING_STONE_COST
+	var seed_need := GameSession.GAIMING_SEED_COST
+	var stones_ok := GameSession.spirit_stones >= stone_need
+	var seeds_ok := GameSession.dao_seeds.size() >= seed_need
+	if not seeds_ok:
+		_confirm_ok_btn.disabled = true
+		_confirm_ok_btn.tooltip_text = "沒有道種，無法確認異化。"
+		_confirm_ok_btn.add_theme_stylebox_override(
+			"disabled",
+			InkUI.button_style(InkUI.UTILITY_DISABLED, InkUI.UTILITY_DISABLED_BORDER)
+		)
+		return
+	if not stones_ok:
+		_confirm_ok_btn.disabled = true
+		_confirm_ok_btn.tooltip_text = "不夠靈石（需 %d，現有 %d）。" % [
+			stone_need, GameSession.spirit_stones,
+		]
+		_confirm_ok_btn.add_theme_stylebox_override(
+			"disabled",
+			InkUI.button_style(InkUI.UTILITY_DISABLED, InkUI.UTILITY_DISABLED_BORDER)
+		)
+		return
+	_confirm_ok_btn.disabled = false
+	_confirm_ok_btn.tooltip_text = ""
 
 
 func _build_gaiming_skill_compare(diff: Dictionary) -> void:
@@ -1845,18 +2210,16 @@ func _build_gaiming_skill_compare(diff: Dictionary) -> void:
 	if already:
 		cost.text = "費用：已異化，不再扣費。"
 	else:
-		_clamp_gaiming_seed_index()
-		var seed_note := "（未選道種）"
-		if not GameSession.dao_seeds.is_empty():
-			seed_note = "選用品質「%s」" % _selected_seed_quality()
-		cost.text = "費用：靈石 %d ＋ 道種 %d · %s（不可撤銷）" % [
+		cost.text = "費用：靈石 %d ＋ 道種 %d · 道基「%s」（不可撤銷）" % [
 			int(diff.get("stone_cost", 0)),
 			int(diff.get("seed_cost", 0)),
-			seed_note,
+			str(diff.get("dao_base", _gaiming_pick_base)),
 		]
 	cost.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	InkUI.apply_label_font(cost, 12, true, InkUI.SECONDARY)
 	_confirm_content.add_child(cost)
+	if not already:
+		_confirm_content.add_child(_make_gaiming_confirm_seed_block())
 
 
 func _show_confirm(
@@ -1946,8 +2309,13 @@ func _on_confirm_ok() -> void:
 			_gaiming_tag = str(payload.get("tag", ""))
 			_gaiming_skill_name = str(payload.get("name", ""))
 			var char_id := _gaiming_char
+			_ensure_gaiming_pick_base()
 			var r2: Dictionary = GameSession.try_gaiming(
-				char_id, _gaiming_skill, _gaiming_tag, "", _gaiming_seed_index
+				char_id,
+				_gaiming_skill,
+				_gaiming_tag,
+				_gaiming_pick_base,
+				_gaiming_seed_index
 			)
 			var skill_label := _gaiming_skill_name
 			var dao_used := str(r2.get("dao_base", GameSession.default_gaiming_dao_base()))
@@ -1967,10 +2335,13 @@ func _on_confirm_ok() -> void:
 			) % [char_name, dao_used, skill_label]
 			if not bool(r2.get("ok", false)):
 				flavor = str(r2.get("msg", "改命未成。"))
+			## 完成回聲≠殘頁跳窗
 			_show_lore_popup(
 				"gaiming_done_%s_%s" % [char_id, skill_label],
 				"改命落筆",
-				flavor
+				flavor,
+				Callable(),
+				false
 			)
 		"depart":
 			_confirm_overlay.visible = false
@@ -2159,26 +2530,101 @@ func _show_roster_detail(e: Dictionary) -> void:
 		_set_detail_message("（未選）")
 		return
 
-	var top := HBoxContainer.new()
-	top.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	top.add_theme_constant_override("separation", 12)
-	_detail_content.add_child(top)
-
+	## 左欄文＋血／心魔（右緣止於立繪左，中留空隙）；立繪同行上移
 	var main := VBoxContainer.new()
 	main.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	main.size_flags_stretch_ratio = 1.4
-	main.add_theme_constant_override("separation", 8)
-	top.add_child(main)
+	main.add_theme_constant_override("separation", 10)
+	_detail_content.add_child(main)
 
-	## 右側立繪佔位
+	var head_row := HBoxContainer.new()
+	head_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head_row.add_theme_constant_override("separation", 18) ## 血槽／立繪之間留空，勿近貼
+	main.add_child(head_row)
+
+	var info := VBoxContainer.new()
+	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	info.size_flags_stretch_ratio = 1.0
+	info.add_theme_constant_override("separation", 6)
+	head_row.add_child(info)
+
+	var name_lbl := Label.new()
+	name_lbl.text = str(e.get("display_name", ""))
+	InkUI.apply_label_font(name_lbl, 18, true, InkUI.INK)
+	info.add_child(name_lbl)
+
+	var alts: Dictionary = e.get("skill_alterations", {}) as Dictionary
+	var innate := str(e.get("innate_dao_base", "？"))
+	var status_bits: PackedStringArray = PackedStringArray()
+	if bool(e.get("severely_wounded", false)):
+		status_bits.append("重傷")
+	if bool(e.get("possessed_return", false)):
+		status_bits.append("入魔歸來")
+	info.add_child(_make_roster_innate_head_row(
+		str(e.get("dao_path", "")),
+		innate,
+		alts.size(),
+		status_bits
+	))
+	var origin_line := str(e.get("origin_line", e.get("origin", "")))
+	if origin_line != "":
+		var ol := Label.new()
+		ol.text = origin_line
+		ol.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		InkUI.apply_label_font(ol, 11, false, InkUI.MUTED)
+		info.add_child(ol)
+	var trip := Label.new()
+	trip.text = "出征 %d · 交戰 %d" % [
+		int(e.get("expeditions", 0)),
+		int(e.get("battles", 0)),
+	]
+	InkUI.apply_label_font(trip, 11, false, InkUI.MUTED)
+	info.add_child(trip)
+
+	## 血／心魔放左欄：寬度＝文案欄，右緣對齊立繪左側（加 separation 空隙）
+	info.add_child(_make_stat_bar(
+		"血量",
+		int(e.get("hp", 0)),
+		maxi(1, int(e.get("max_hp", 1))),
+		InkUI.HP_FILL,
+		InkUI.HP_TRACK
+	))
+	info.add_child(_make_stat_bar(
+		"心魔",
+		int(e.get("heart_demon", 0)),
+		maxi(1, int(e.get("max_heart_demon", 100))),
+		InkUI.XINMO_HIGH,
+		InkUI.XINMO_TRACK
+	))
+
+	head_row.add_child(_make_roster_portrait_block(e))
+
+	main.add_child(_make_roster_attr_grid(e))
+
+	var skill_sec := _make_section_shell("技能")
+	main.add_child(skill_sec)
+	var skill_body: VBoxContainer = skill_sec.get_meta("body") as VBoxContainer
+	var dao_path := str(e.get("dao_path", ""))
+	var summaries: Array = BattleState.skill_summaries_for_dao(dao_path)
+	if summaries.is_empty():
+		var empty_sk := Label.new()
+		empty_sk.text = "（無技能資料）"
+		InkUI.apply_label_font(empty_sk, 11, false, InkUI.MUTED)
+		skill_body.add_child(empty_sk)
+	else:
+		for s in summaries:
+			if not (s is Dictionary):
+				continue
+			skill_body.add_child(_make_roster_skill_card(e, s as Dictionary, alts))
+
+
+func _make_roster_portrait_block(e: Dictionary) -> PanelContainer:
 	var art := PanelContainer.new()
-	art.custom_minimum_size = Vector2(140, 200)
+	art.custom_minimum_size = Vector2(120, 168)
 	art.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	art.add_theme_stylebox_override(
 		"panel",
 		InkUI.panel_style(Color(0.78, 0.76, 0.70, 0.55), InkUI.STROKE, 4)
 	)
-	top.add_child(art)
 	var art_m := MarginContainer.new()
 	art_m.add_theme_constant_override("margin_left", 8)
 	art_m.add_theme_constant_override("margin_right", 8)
@@ -2198,100 +2644,151 @@ func _show_roster_detail(e: Dictionary) -> void:
 	art_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	InkUI.apply_label_font(art_name, 14, true, InkUI.INK)
 	art_v.add_child(art_name)
+	return art
 
-	## 首屏：姓名·職業·天生道基；槽；狀態；HP／心魔
-	var name_lbl := Label.new()
-	name_lbl.text = str(e.get("display_name", ""))
-	InkUI.apply_label_font(name_lbl, 18, true, InkUI.INK)
-	main.add_child(name_lbl)
 
-	var alts: Dictionary = e.get("skill_alterations", {}) as Dictionary
-	var innate := str(e.get("innate_dao_base", "？"))
-	var status_bits: PackedStringArray = PackedStringArray()
-	if bool(e.get("severely_wounded", false)):
-		status_bits.append("重傷")
-	if bool(e.get("possessed_return", false)):
-		status_bits.append("入魔歸來")
-	var head := Label.new()
-	head.text = "%s · 天生「%s」 · 異化槽 %d/%d%s" % [
-		str(e.get("dao_path", "")),
-		innate,
-		alts.size(),
-		ALTERATION_SLOTS_UI,
-		(" · " + "、".join(status_bits)) if not status_bits.is_empty() else "",
-	]
-	head.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	InkUI.apply_label_font(head, 12, false, InkUI.SECONDARY)
-	main.add_child(head)
-
-	main.add_child(_make_stat_bar(
-		"血量",
-		int(e.get("hp", 0)),
-		maxi(1, int(e.get("max_hp", 1))),
-		InkUI.HP_FILL,
-		InkUI.HP_TRACK
-	))
-	main.add_child(_make_stat_bar(
-		"心魔",
-		int(e.get("heart_demon", 0)),
-		maxi(1, int(e.get("max_heart_demon", 100))),
-		InkUI.XINMO_HIGH,
-		InkUI.XINMO_TRACK
-	))
-
-	## 展開：屬性／被動
-	var expand_stats := Button.new()
-	expand_stats.text = "展開屬性與道基被動"
-	expand_stats.toggle_mode = true
-	InkUI.apply_button_font(expand_stats, 12)
-	expand_stats.add_theme_stylebox_override(
-		"normal", InkUI.button_style(InkUI.UTILITY_BTN, InkUI.UTILITY_BORDER)
+## 心魔槽下：4 列 × 2 行；受道基影響者以奪基／獻祭色示正負。
+func _make_roster_attr_grid(e: Dictionary) -> GridContainer:
+	var grid := GridContainer.new()
+	grid.columns = 4
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 8)
+	var deltas: Dictionary = GameSession.innate_passive_deltas(
+		str(e.get("innate_dao_base", ""))
 	)
-	main.add_child(expand_stats)
-	var stats_box := VBoxContainer.new()
-	stats_box.visible = false
-	stats_box.add_theme_constant_override("separation", 6)
-	main.add_child(stats_box)
-	var passive: Dictionary = GameSession.innate_passive_info(innate)
-	stats_box.add_child(_make_detail_section("道基被動", [
-		"%s" % str(passive.get("title", innate)),
+	var cells: Array = [
+		{"key": "level", "icon": "級", "label": "等級", "text": "%d" % int(e.get("level", 1))},
+		{
+			"key": "attack_power",
+			"icon": "攻",
+			"label": "攻擊",
+			"text": "%d" % int(e.get("attack_power", 0)),
+		},
+		{"key": "defense", "icon": "防", "label": "防禦", "text": "%d" % int(e.get("defense", 0))},
+		{"key": "speed", "icon": "速", "label": "速度", "text": "%d" % int(e.get("speed", 0))},
+		{
+			"key": "dodge_chance",
+			"icon": "閃",
+			"label": "閃避",
+			"text": "%.0f%%" % (float(e.get("dodge_chance", 0.0)) * 100.0),
+		},
+		{
+			"key": "crit_chance",
+			"icon": "會",
+			"label": "會心",
+			"text": "%.0f%%" % (float(e.get("crit_chance", 0.0)) * 100.0),
+		},
+		{
+			"key": "crit_multiplier",
+			"icon": "傷",
+			"label": "會傷",
+			"text": "×%.2f" % float(e.get("crit_multiplier", 1.5)),
+		},
+		{
+			"key": "max_hp",
+			"icon": "體",
+			"label": "體魄",
+			"text": "%d" % int(e.get("max_hp", 0)),
+		},
+	]
+	for c in cells:
+		if not (c is Dictionary):
+			continue
+		var key := str(c.get("key", ""))
+		var tint := InkUI.INK
+		if deltas.has(key):
+			var d := float(deltas[key])
+			if d > 0.0:
+				tint = InkUI.DUOJI
+			elif d < 0.0:
+				tint = InkUI.SACRIFICE
+		grid.add_child(_make_roster_attr_cell(
+			str(c.get("icon", "")),
+			str(c.get("label", "")),
+			str(c.get("text", "")),
+			tint
+		))
+	return grid
+
+
+func _make_roster_attr_cell(
+	icon_glyph: String,
+	label: String,
+	value: String,
+	value_color: Color
+) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_theme_constant_override("separation", 4)
+	var icon := PanelContainer.new()
+	icon.custom_minimum_size = Vector2(22, 22)
+	icon.tooltip_text = label
+	icon.add_theme_stylebox_override(
+		"panel",
+		InkUI.panel_style(Color(0.72, 0.70, 0.64, 0.85), InkUI.STROKE, 3)
+	)
+	var glyph := Label.new()
+	glyph.text = icon_glyph
+	glyph.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	glyph.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	InkUI.apply_label_font(glyph, 10, true, InkUI.SECONDARY)
+	icon.add_child(glyph)
+	row.add_child(icon)
+	var val := Label.new()
+	val.text = value
+	val.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	InkUI.apply_label_font(val, 11, false, value_color)
+	row.add_child(val)
+	return row
+
+
+## 職業 · 天生「基」 · 槽；LinkButton 點按跳窗（勿用 RTL：HBox 會塌成豎線）。
+func _make_roster_innate_head_row(
+	dao_path: String,
+	innate: String,
+	alt_count: int,
+	status_bits: PackedStringArray
+) -> HBoxContainer:
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 0)
+
+	var pre := Label.new()
+	pre.text = "%s · " % dao_path
+	InkUI.apply_label_font(pre, 12, false, InkUI.SECONDARY)
+	head.add_child(pre)
+
+	var innate_btn := LinkButton.new()
+	innate_btn.text = "天生「%s」" % innate
+	innate_btn.underline = LinkButton.UNDERLINE_MODE_ALWAYS
+	innate_btn.tooltip_text = "點按查看道基說明"
+	innate_btn.add_theme_color_override("font_color", InkUI.DUOJI)
+	innate_btn.add_theme_color_override("font_hover_color", InkUI.DUOJI.lightened(0.15))
+	innate_btn.add_theme_color_override("font_pressed_color", InkUI.DUOJI.darkened(0.1))
+	InkUI.apply_label_font(innate_btn, 12, false, InkUI.DUOJI)
+	var cap_base := innate
+	innate_btn.pressed.connect(func() -> void:
+		_open_innate_passive_popup(cap_base)
+	)
+	head.add_child(innate_btn)
+
+	var post := Label.new()
+	var status_s := (" · " + "、".join(status_bits)) if not status_bits.is_empty() else ""
+	post.text = " · 異化槽 %d/%d%s" % [alt_count, ALTERATION_SLOTS_UI, status_s]
+	InkUI.apply_label_font(post, 12, false, InkUI.SECONDARY)
+	head.add_child(post)
+	return head
+
+
+func _open_innate_passive_popup(base: String) -> void:
+	var passive: Dictionary = GameSession.innate_passive_info(base)
+	var body := "%s\n\n%s\n%s\n%s" % [
+		str(passive.get("title", base)),
 		str(passive.get("summary", "")),
 		str(passive.get("numbers", "")),
-	]))
-	stats_box.add_child(_make_detail_section("基礎屬性", [
-		"等級 %d（成長未開）" % int(e.get("level", 1)),
-		"攻 %d · 防 %d · 速 %d" % [
-			int(e.get("attack_power", 0)),
-			int(e.get("defense", 0)),
-			int(e.get("speed", 0)),
-		],
-		"閃 %.0f%% · 會心 %.0f%% · 會傷 ×%.2f" % [
-			float(e.get("dodge_chance", 0.0)) * 100.0,
-			float(e.get("crit_chance", 0.0)) * 100.0,
-			float(e.get("crit_multiplier", 1.5)),
-		],
-	]))
-	expand_stats.toggled.connect(func(on: bool) -> void:
-		stats_box.visible = on
-		expand_stats.text = "收合屬性" if on else "展開屬性與道基被動"
-	)
-
-	## 技能列：短摘要；詳情點開
-	var skill_sec := _make_section_shell("技能")
-	main.add_child(skill_sec)
-	var skill_body: VBoxContainer = skill_sec.get_meta("body") as VBoxContainer
-	var dao_path := str(e.get("dao_path", ""))
-	var summaries: Array = BattleState.skill_summaries_for_dao(dao_path)
-	if summaries.is_empty():
-		var empty_sk := Label.new()
-		empty_sk.text = "（無技能資料）"
-		InkUI.apply_label_font(empty_sk, 11, false, InkUI.MUTED)
-		skill_body.add_child(empty_sk)
-	else:
-		for s in summaries:
-			if not (s is Dictionary):
-				continue
-			skill_body.add_child(_make_roster_skill_card(e, s as Dictionary, alts))
+		str(passive.get("growth", "")),
+	]
+	_show_lore_popup("innate_" + base, "天生「%s」" % base, body, Callable(), false)
 
 
 func _make_detail_section(title: String, lines: Array) -> PanelContainer:
@@ -2363,7 +2860,8 @@ func _make_stat_bar(
 	bar.max_value = mx
 	bar.value = clampi(cur, 0, mx)
 	bar.show_percentage = false
-	bar.custom_minimum_size = Vector2(0, 14)
+	bar.custom_minimum_size = Vector2(0, 12) ## 名冊血／心魔略壓矮
+	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var bg := StyleBoxFlat.new()
 	bg.bg_color = track
 	bg.set_corner_radius_all(3)
@@ -2450,20 +2948,7 @@ func _make_roster_skill_card(entry: Dictionary, summary: Dictionary, alts: Dicti
 	InkUI.apply_label_font(meta, 10, false, InkUI.MUTED)
 	v.add_child(meta)
 
-	var more := Button.new()
-	more.text = "詳情"
-	more.toggle_mode = true
-	more.custom_minimum_size = Vector2(64, 28)
-	InkUI.apply_button_font(more, 11)
-	more.add_theme_stylebox_override(
-		"normal", InkUI.button_style(InkUI.UTILITY_BTN, InkUI.UTILITY_BORDER)
-	)
-	v.add_child(more)
-	var detail_box := VBoxContainer.new()
-	detail_box.visible = false
-	detail_box.add_theme_constant_override("separation", 6)
-	v.add_child(detail_box)
-	## 詳情：傷害／附加；目標與距離已在標籤列，不重覆。負面詞底線＋懸停。
+	## 資訊不多：常開詳情，無收合
 	var full := RichTextLabel.new()
 	full.bbcode_enabled = true
 	full.fit_content = true
@@ -2473,8 +2958,8 @@ func _make_roster_skill_card(entry: Dictionary, summary: Dictionary, alts: Dicti
 	if sk != null:
 		var probe: Combatant = BattleState.make_ally_from_roster_entry(entry)
 		full.text = sk.get_mechanics_bbcode(probe, null, false, false)
-		full.meta_hover_started.connect(func(meta: Variant) -> void:
-			full.tooltip_text = SkillData.negative_fx_tip(str(meta))
+		full.meta_hover_started.connect(func(meta_v: Variant) -> void:
+			full.tooltip_text = SkillData.fx_tip(str(meta_v))
 		)
 		full.meta_hover_ended.connect(func(_meta: Variant) -> void:
 			full.tooltip_text = ""
@@ -2482,18 +2967,20 @@ func _make_roster_skill_card(entry: Dictionary, summary: Dictionary, alts: Dicti
 	else:
 		full.text = "（無）"
 	InkUI.apply_richtext_font(full, 11, InkUI.SECONDARY)
-	detail_box.add_child(full)
+	v.add_child(full)
 	if altered:
+		var src_n := str(alt.get("source_name", ""))
+		if src_n != "":
+			var legacy := Label.new()
+			legacy.text = "刻自·%s" % src_n
+			InkUI.apply_label_font(legacy, 11, true, InkUI.DUOJI)
+			v.add_child(legacy)
 		var neg := str(alt.get("negative", ""))
 		var pos := str(alt.get("positive", ""))
 		if neg != "":
-			detail_box.add_child(_make_affix_explain_row(neg, "neg"))
+			v.add_child(_make_affix_explain_row(neg, "neg"))
 		if pos != "":
-			detail_box.add_child(_make_affix_explain_row(pos, "pos"))
-	more.toggled.connect(func(on: bool) -> void:
-		detail_box.visible = on
-		more.text = "收合" if on else "詳情"
-	)
+			v.add_child(_make_affix_explain_row(pos, "pos"))
 	return panel
 
 
@@ -2747,17 +3234,10 @@ func _make_altar_tab(label: String, mode: String, accent: Color, enabled: bool, 
 
 
 func _enter_altar_work(mode: String) -> void:
-	if mode == "gaiming" and not _gaiming_prologue_dismissed:
-		_show_lore_popup(
-			LORE_GAIMING,
-			"《護道錄》殘頁 · 改命",
-			_gaiming_prologue_text(),
-			func() -> void:
-				_gaiming_prologue_dismissed = true
-				_altar_phase = "work"
-				_altar_mode = "gaiming"
-				_rebuild_panel()
-		)
+	## 殘頁跳窗：僅初次奪基／初次改命各一次
+	if mode == "duoji" and _popup_duoji_prologue_if_needed():
+		return
+	if mode == "gaiming" and _popup_gaiming_prologue_if_needed():
 		return
 	_altar_phase = "work"
 	_altar_mode = mode
@@ -2856,7 +3336,6 @@ func _fill_altar() -> void:
 	for c in _list.get_children():
 		c.queue_free()
 	_clear_altar_body()
-	_refresh_hudaolu_panel()
 
 	var can_duoji := not GameSession.list_duoji_candidates().is_empty()
 	var can_gaiming := GameSession.has_gaiming_ready()
@@ -2866,7 +3345,8 @@ func _fill_altar() -> void:
 		_altar_work.visible = false
 		_body.text = "壇前兩事：逆命落筆，或翻開護道錄。"
 		_fill_altar_gate()
-		call_deferred("_popup_hudaolu_prologue_if_needed")
+		_refresh_altar_side_panel()
+		## 殘頁不在回壇前／開壇時自動跳；改為初次入奪基／改命
 		return
 
 	## work：只顯示當前儀式材料；不再放奪基／改命分頁
@@ -2903,6 +3383,7 @@ func _fill_altar() -> void:
 		if _altar_mode == "duoji"
 		else "改命：點左側尚可行動者。"
 	)
+	_refresh_altar_side_panel()
 
 	if _altar_mode == "duoji":
 		if can_duoji:
@@ -3140,7 +3621,16 @@ func _refresh_seed_overlay_grid() -> void:
 			_gaiming_seed_index = cap_i
 			if _seed_overlay != null:
 				_seed_overlay.visible = false
-			_refresh_altar_gaiming_skills()
+			## 若在異化確認中選種，重刷確認內容
+			if (
+				_confirm_kind == "gaiming_skill"
+				and _confirm_overlay != null
+				and _confirm_overlay.visible
+				and _gaiming_skill != ""
+			):
+				_open_gaiming_skill_confirm(_gaiming_skill, _gaiming_tag, _gaiming_skill_name)
+			else:
+				_refresh_altar_gaiming_skills()
 		)
 		_seed_grid.add_child(cell)
 		filled += 1
@@ -3240,9 +3730,21 @@ func _make_gaiming_skill_row(
 		btn.text = "%s〔%s〕" % [sname, tag_label]
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		btn.custom_minimum_size = Vector2(0, 40)
+		btn.custom_minimum_size = Vector2(0, 44)
 		InkUI.apply_button_font(btn, 13, InkUI.INK)
-		_style_hover_button(btn, InkUI.BG, InkUI.STROKE)
+		## 懸停特效加明顯：心魔色邊＋提亮底
+		btn.add_theme_stylebox_override(
+			"normal", InkUI.button_style(InkUI.BG, InkUI.STROKE, 4)
+		)
+		btn.add_theme_stylebox_override(
+			"hover",
+			InkUI.button_style(InkUI.XINMO.lightened(0.55), InkUI.XINMO, 4)
+		)
+		btn.add_theme_stylebox_override(
+			"pressed",
+			InkUI.button_style(InkUI.XINMO.lightened(0.4), InkUI.XINMO.darkened(0.1), 4)
+		)
+		btn.tooltip_text = "可異化 · 點選確認"
 		btn.pressed.connect(func() -> void:
 			_open_gaiming_skill_confirm(cap_sid, cap_tag, cap_name)
 		)
@@ -3280,6 +3782,12 @@ func _make_gaiming_skill_row(
 	var pos := str(alt.get("positive", ""))
 	var neg_n := str(GameSession.affix_info(neg).get("numbers", ""))
 	var pos_n := str(GameSession.affix_info(pos).get("numbers", ""))
+	var src_n := str(alt.get("source_name", ""))
+	var legacy_line := (
+		"[color=#%s]刻自·%s[/color]\n" % [InkUI.DUOJI.to_html(false), src_n]
+		if src_n != ""
+		else ""
+	)
 	var detail := RichTextLabel.new()
 	detail.bbcode_enabled = true
 	detail.fit_content = true
@@ -3287,10 +3795,12 @@ func _make_gaiming_skill_row(
 	detail.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	InkUI.apply_richtext_font(detail, 11, InkUI.INK)
 	detail.text = (
-		"[color=%s]道基「%s」[/color]\n"
+		"%s"
+		+ "[color=%s]道基「%s」[/color]\n"
 		+ "[color=%s][b]%s[/b] — %s[/color]\n"
 		+ "[color=%s][b]%s[/b] — %s[/color]"
 	) % [
+		legacy_line,
 		InkUI.LOG_MUTED, dao_b,
 		InkUI.LOG_ENEMY, neg, neg_n,
 		InkUI.LOG_ALLY, pos, pos_n,
@@ -3299,13 +3809,59 @@ func _make_gaiming_skill_row(
 	return shell
 
 
+func _make_gaiming_confirm_seed_block() -> VBoxContainer:
+	## 點技能後才選道種（品質影響日後可接詞條權重）
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	var head := Label.new()
+	head.text = "道種（確認時耗用）"
+	InkUI.apply_label_font(head, 12, true, InkUI.SECONDARY)
+	box.add_child(head)
+	_clamp_gaiming_seed_index()
+	if GameSession.dao_seeds.is_empty():
+		var empty := Label.new()
+		empty.text = "匣中無種，無法異化。確認鈕已鎖定。"
+		InkUI.apply_label_font(empty, 11, false, InkUI.MUTED)
+		box.add_child(empty)
+		return box
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	box.add_child(row)
+	var status := Label.new()
+	status.text = "已選「%s」· 庫存 %d" % [
+		_selected_seed_quality(),
+		GameSession.dao_seeds.size(),
+	]
+	status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	InkUI.apply_label_font(status, 11, false, InkUI.INK)
+	row.add_child(status)
+	var open_btn := Button.new()
+	open_btn.text = "選道種…"
+	InkUI.apply_button_font(open_btn, 12)
+	open_btn.add_theme_stylebox_override(
+		"normal", InkUI.button_style(InkUI.DUOJI.lightened(0.4), InkUI.DUOJI)
+	)
+	open_btn.pressed.connect(func() -> void:
+		_open_seed_picker()
+	)
+	row.add_child(open_btn)
+	if GameSession.spirit_stones < GameSession.GAIMING_STONE_COST:
+		var stone_hint := Label.new()
+		stone_hint.text = "靈石不足（需 %d，現有 %d）。" % [
+			GameSession.GAIMING_STONE_COST, GameSession.spirit_stones,
+		]
+		InkUI.apply_label_font(stone_hint, 11, false, InkUI.SACRIFICE)
+		box.add_child(stone_hint)
+	return box
+
+
 func _refresh_altar_gaiming_skills() -> void:
 	for c in _altar_body.get_children():
 		c.queue_free()
 	for c in _list.get_children():
 		c.queue_free()
 
-	_clamp_gaiming_seed_index()
+	_ensure_gaiming_pick_base()
 	var alive: Array = []
 	for e0 in GameSession.roster:
 		if e0 is Dictionary and GameSession.can_depart(e0):
@@ -3313,15 +3869,13 @@ func _refresh_altar_gaiming_skills() -> void:
 	_fill_roster_list(alive)
 
 	if _gaiming_char == "":
-		_altar_body.add_child(_make_section_title("改命", InkUI.XINMO))
+		## 標題已在外層「改命」；此處不重覆
 		_altar_body.add_child(_make_rtl_block(
-			"點左側尚可行動者——技能與已異化詞條會出現在此欄。\n現用道基：%s · 靈石 %d · 道種 %d" % [
-				GameSession.default_gaiming_dao_base(),
+			"點左側尚可行動者——技能與已異化詞條會出現在此欄。\n現用道基：%s · 靈石 %d" % [
+				_gaiming_pick_base if _gaiming_pick_base != "" else "—",
 				GameSession.spirit_stones,
-				GameSession.dao_seeds.size(),
 			]
 		))
-		## 未選角色不顯示道種區
 		return
 
 	var e := GameSession.find_roster(_gaiming_char)
@@ -3329,11 +3883,11 @@ func _refresh_altar_gaiming_skills() -> void:
 	var alts: Dictionary = e.get("skill_alterations", {}) as Dictionary
 	_altar_body.add_child(_make_section_title("已選 · %s" % name_v, InkUI.XINMO))
 	_altar_body.add_child(_make_rtl_block(
-		"[color=%s]點技能確認異化；已異化者顯示詞條，點左側可換人。[/color]\n異化槽 %d/%d · 道基「%s」" % [
+		"[color=%s]點技能確認異化（道種於確認畫面選用）；已異化者顯示詞條。[/color]\n異化槽 %d/%d · 道基「%s」" % [
 			InkUI.LOG_MUTED,
 			alts.size(),
 			ALTERATION_SLOTS_UI,
-			GameSession.default_gaiming_dao_base(),
+			_gaiming_pick_base if _gaiming_pick_base != "" else "—",
 		]
 	))
 
@@ -3352,5 +3906,3 @@ func _refresh_altar_gaiming_skills() -> void:
 		var tag_label := str(s.get("tag_label", ""))
 		var alt: Dictionary = alts.get(sid, {}) as Dictionary
 		skill_box.add_child(_make_gaiming_skill_row(sname, tag_label, sid, tag_key, alt))
-
-	_altar_body.add_child(_make_gaiming_seed_summary())

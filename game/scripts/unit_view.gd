@@ -8,7 +8,7 @@ signal unit_unhovered(combatant: Combatant)
 
 const HP_BAR_H: int = 11
 const DEMON_BAR_H: int = 5
-const STATUS_CHIP_MAX: int = 2
+const STATUS_CHIP_MAX: int = 4
 const FLOAT_FADE_SEC: float = 1.5
 const FLOAT_HOLD_SEC: float = 0.52
 
@@ -26,6 +26,7 @@ var _fx_home: Vector2 = Vector2.ZERO
 var _fx_home_valid: bool = false
 
 @onready var icon_label: Label = $VBox/IconLabel
+@onready var intent_label: Label = $VBox/IntentLabel
 @onready var status_row: HBoxContainer = $VBox/StatusRow
 @onready var empty_label: Label = $EmptyLabel
 @onready var hp_bar_host: Control = $VBox/HpBarHost
@@ -139,12 +140,27 @@ static func karma_enemy_colors(tier: int) -> Dictionary:
 func _set_body_visible(v: bool) -> void:
 	if icon_label:
 		icon_label.visible = v
+	if intent_label and not v:
+		intent_label.visible = false
 	if status_row:
 		status_row.visible = v
 	if hp_bar_host:
 		hp_bar_host.visible = v
 	if demon_bar_host:
 		demon_bar_host.visible = v and combatant != null and combatant.uses_heart_demon()
+
+
+func set_intent_text(text: String) -> void:
+	if intent_label == null:
+		intent_label = get_node_or_null("VBox/IntentLabel") as Label
+	if intent_label == null:
+		return
+	var t := text.strip_edges()
+	intent_label.text = t
+	intent_label.visible = t != "" and combatant != null and combatant.is_alive()
+	if t != "":
+		intent_label.tooltip_text = t
+		InkUI.apply_label_font(intent_label, 9, false, InkUI.KARMA)
 
 
 func refresh() -> void:
@@ -229,7 +245,7 @@ func _rebuild_status_icons() -> void:
 	if combatant == null or not combatant.is_alive():
 		status_row.visible = false
 		return
-	## 優先序：魔／壓 → 危 → 狀態碼；「動」改由邊框／亮度提示，不佔晶片
+	## 優先序：魔／壓 → 技能暫時效果（守／氣／防…）→ 危；「動」改由邊框提示
 	var pending: Array[Dictionary] = []
 	if combatant.uses_heart_demon() and combatant.possessed:
 		var tip: String = "入魔"
@@ -239,14 +255,14 @@ func _rebuild_status_icons() -> void:
 	elif combatant.uses_heart_demon() and combatant.max_heart_demon > 0 \
 			and float(combatant.heart_demon) / float(combatant.max_heart_demon) >= 0.7:
 		pending.append({"txt": "壓", "col": InkUI.XINMO, "tip": "心魔偏高"})
-	if combatant.hp * 2 <= combatant.max_hp:
-		pending.append({"txt": "危", "col": InkUI.SACRIFICE, "tip": "殘血"})
 	for entry in combatant.status_labels():
 		pending.append({
 			"txt": str(entry.get("code", "?")),
 			"col": _status_chip_color(str(entry.get("code", "?"))),
 			"tip": str(entry.get("tip", "")),
 		})
+	if combatant.hp * 2 <= combatant.max_hp:
+		pending.append({"txt": "危", "col": InkUI.SACRIFICE, "tip": "殘血"})
 	var shown: int = 0
 	for item in pending:
 		if shown >= STATUS_CHIP_MAX:
@@ -260,10 +276,14 @@ func _status_chip_color(code: String) -> Color:
 	match code:
 		"傷":
 			return InkUI.SACRIFICE.lightened(0.15)
+		"甲":
+			return InkUI.SACRIFICE.lightened(0.05)
 		"嘲":
 			return InkUI.KARMA.lightened(0.1)
 		"防":
 			return InkUI.SECONDARY
+		"守":
+			return InkUI.FLOAT_DODGE.lightened(0.15)
 		"氣":
 			return InkUI.DUOJI.lightened(0.2)
 		"毒":
@@ -415,6 +435,17 @@ func reset_fx_pose() -> void:
 	_fx_home_valid = false
 
 
+## 重排格位前呼叫：停 tween、丟棄舊 home，不把格子拉回舊座標
+func clear_fx_state() -> void:
+	if _fx_tween != null:
+		_fx_tween.kill()
+		_fx_tween = null
+	_fx_home_valid = false
+	scale = Vector2.ONE
+	modulate.a = 1.0
+	_update_modulate()
+
+
 func is_combatant_dead_visual() -> bool:
 	return combatant != null and not combatant.is_alive()
 
@@ -466,15 +497,17 @@ func play_hit_react(knock: Vector2, emphasize: bool = false) -> void:
 	_capture_fx_home()
 	if _fx_tween != null:
 		_fx_tween.kill()
-	var flash: Color = Color(1.35, 1.15, 1.1, 1.0) if emphasize else Color(1.2, 1.05, 1.0, 1.0)
+	## 更明顯閃白＋擠壓，避免「有時像沒受擊」
+	var flash: Color = Color(1.55, 1.25, 1.15, 1.0) if emphasize else Color(1.38, 1.12, 1.05, 1.0)
 	modulate = flash
+	position = _fx_home
 	_fx_tween = create_tween()
 	_fx_tween.set_ignore_time_scale(true)
-	_fx_tween.tween_property(self, "position", _fx_home + knock, 0.06).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	_fx_tween.parallel().tween_property(self, "scale", Vector2(1.04, 0.94), 0.06)
-	_fx_tween.tween_property(self, "position", _fx_home, 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	_fx_tween.parallel().tween_property(self, "scale", Vector2.ONE, 0.12)
-	_fx_tween.parallel().tween_property(self, "modulate", Color.WHITE, 0.12)
+	_fx_tween.tween_property(self, "position", _fx_home + knock, 0.07).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_fx_tween.parallel().tween_property(self, "scale", Vector2(1.06, 0.90), 0.07)
+	_fx_tween.tween_property(self, "position", _fx_home, 0.15).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_fx_tween.parallel().tween_property(self, "scale", Vector2.ONE, 0.15)
+	_fx_tween.parallel().tween_property(self, "modulate", Color.WHITE, 0.15)
 
 
 func play_dodge(attack_dir: Vector2) -> void:
@@ -527,7 +560,8 @@ func show_float_text(lines: Array, emphasize: bool = false) -> void:
 		lab.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		host.add_child(lab)
 		y += 16.0 if not emphasize else 20.0
-	var rise: float = 18.0 if emphasize else 12.0
+	## 飄出角色框（父格 clip_contents=false）
+	var rise: float = 36.0 if emphasize else 28.0
 	var tw := create_tween()
 	tw.set_ignore_time_scale(true)
 	tw.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)

@@ -115,6 +115,16 @@ var last_return_summary: String = ""
 
 ## roster entries: Dictionary（見 _seed_roster）
 var roster: Array = []
+## 紀念空位：奪基／殉隊／失踪後可見、不可編隊
+## [{id, display_name, innate_dao_base, dao_path, expeditions, battles, fate, echo, is_anchor, anchor_key, origin_line}]
+var memorial: Array = []
+## [{kind, name, id, expedition_index, detail…}] 供日後章閘／殘頁
+var heavy_blow_log: Array = []
+## 本周目奪基成功次數（章硬閘預留；切片無章狀態時只累加）
+var duoji_count_total: int = 0
+## 祭壇殘頁：僅初次奪基／初次改命各跳一次（跨開關面板保留）
+var seen_duoji_prologue: bool = false
+var seen_gaiming_prologue: bool = false
 
 ## outbound: { member_ids: PackedStringArray, placements: {id: {col,row}} }
 var outbound: Dictionary = {}
@@ -142,6 +152,11 @@ func reset_new_game() -> void:
 	recruit_offers = []
 	recruit_seeks_used = 0
 	last_return_summary = ""
+	memorial.clear()
+	heavy_blow_log.clear()
+	duoji_count_total = 0
+	seen_duoji_prologue = false
+	seen_gaiming_prologue = false
 	outbound.clear()
 	inbound.clear()
 	_recruit_serial = 0
@@ -162,32 +177,35 @@ func _seed_roster() -> Array:
 	wounded_rui["hp"] = 0
 	wounded_rui["heart_demon"] = 88
 	wounded_rui["plot_key"] = "duanjin"
+	wounded_rui["is_anchor"] = true
+	wounded_rui["anchor_key"] = "duanjin"
 	wounded_rui["origin_line"] = "魔窟救回，與棄徒同住於鎮。"
 	wounded_rui["expeditions"] = 0
 	wounded_rui["battles"] = 1
 	qing["origin_line"] = "棄徒。與你同鎮。"
 	qing["expeditions"] = 0
 	qing["battles"] = 0
-	return [
-		qing,
-		_make_entry(
-			"ally_body", "墨淵", Combatant.DAO_BODY, 1, 2,
-			30, 5, 2, 0.08, 0.1, 1.6, 10, 0, DAO_BASE_HOUTU
-		),
-		_make_entry(
-			"ally_alchemy", "苦葵", Combatant.DAO_ALCHEMY, 0, 1,
-			22, 4, 1, 0.12, 0.12, 1.5, 12, 10, DAO_BASE_KUGONG
-		),
-		_make_entry(
-			"ally_sword_b", "霜棄", Combatant.DAO_SWORD, 0, 0,
-			20, 5, 1, 0.2, 0.26, 1.85, 15, 8, DAO_BASE_LENGFENG
-		),
-		_make_entry(
-			"ally_body_b", "裂碑", Combatant.DAO_BODY, 0, 2,
-			28, 4, 2, 0.06, 0.08, 1.55, 9, 5, DAO_BASE_HOUTU
-		),
-		wounded_rui,
-	]
+	var moyuan := _make_entry(
+		"ally_body", "墨淵", Combatant.DAO_BODY, 1, 2,
+		30, 5, 2, 0.08, 0.1, 1.6, 10, 0, DAO_BASE_HOUTU
+	)
+	moyuan["origin_line"] = "體修棄子。少言。"
+	var kukui := _make_entry(
+		"ally_alchemy", "苦葵", Combatant.DAO_ALCHEMY, 0, 1,
+		22, 4, 1, 0.12, 0.12, 1.5, 12, 10, DAO_BASE_KUGONG
+	)
+	kukui["origin_line"] = "藥修流浪至此。"
+	var shuangqi := _make_entry(
+		"ally_sword_b", "霜棄", Combatant.DAO_SWORD, 0, 0,
+		20, 5, 1, 0.2, 0.26, 1.85, 15, 8, DAO_BASE_LENGFENG
+	)
+	shuangqi["origin_line"] = "劍修寄居。冷鋒在身。"
+	var liebei := _make_entry(
+		"ally_body_b", "裂碑", Combatant.DAO_BODY, 0, 2,
+		28, 4, 2, 0.06, 0.08, 1.55, 9, 5, DAO_BASE_HOUTU
+	)
+	liebei["origin_line"] = "斷碑旁收留的寄居者。"
+	return [qing, moyuan, kukui, shuangqi, liebei, wounded_rui]
 
 
 func dao_pool_for_path(dao_path: String) -> Array:
@@ -239,7 +257,31 @@ func apply_innate_passive(entry: Dictionary) -> Dictionary:
 	return entry
 
 
+## 名冊著色用：道基對基礎屬性的加減（鍵＝面板欄位名）。
+func innate_passive_deltas(base: String) -> Dictionary:
+	match base:
+		DAO_BASE_RUIJIN:
+			return {"attack_power": 1, "max_hp": -2}
+		DAO_BASE_LENGFENG:
+			return {"crit_chance": 0.03, "max_hp": -1}
+		DAO_BASE_HOUTU:
+			return {"max_hp": 2, "speed": -1}
+		DAO_BASE_KUGONG:
+			return {"heart_demon": -2}
+		_:
+			return {}
+
+
+func dao_path_of_base(base: String) -> String:
+	for path in DAO_POOLS.keys():
+		var pool: Array = DAO_POOLS[path] as Array
+		if base in pool:
+			return str(path)
+	return ""
+
+
 ## 名冊／招賢用：天生道基被動說明（體質層，非改命詞條）
+## growth＝升級偏置文案（數字未開表前只寫方向；見 GROWTH §2.2）
 func innate_passive_info(base: String) -> Dictionary:
 	match base:
 		DAO_BASE_RUIJIN:
@@ -247,30 +289,35 @@ func innate_passive_info(base: String) -> Dictionary:
 				"title": "銳金·鋒利體",
 				"summary": "攻勢略銳，體魄略薄。",
 				"numbers": "攻擊+1 · 最大生命−2",
+				"growth": "成長偏置：攻略↑ · 生命略↓（升級表未開）",
 			}
 		DAO_BASE_LENGFENG:
 			return {
 				"title": "冷鋒·薄命",
 				"summary": "殺機更準，血氣更薄。",
 				"numbers": "會心+3% · 最大生命−1",
+				"growth": "成長偏置：會心略↑ · 生命略↓（升級表未開）",
 			}
 		DAO_BASE_HOUTU:
 			return {
 				"title": "厚土·沉根",
 				"summary": "根深難撼，身形偏沉。",
 				"numbers": "最大生命+2 · 速度−1",
+				"growth": "成長偏置：生命略↑ · 速度略↓（升級表未開）",
 			}
 		DAO_BASE_KUGONG:
 			return {
 				"title": "苦汞·清心",
 				"summary": "藥氣洗念，心魔略減。",
 				"numbers": "心魔−2（生成時）",
+				"growth": "成長偏置：心魔抗性略穩（升級表未開）",
 			}
 		_:
 			return {
 				"title": "未知道基",
 				"summary": "此基尚未記述。",
 				"numbers": "—",
+				"growth": "成長偏置：—",
 			}
 
 
@@ -312,14 +359,110 @@ func _make_entry(
 		"speed": speed,
 		"severely_wounded": false,
 		"possessed_return": false,
-		"skill_alterations": {}, ## skill_id -> {dao_base, negative, positive}
+		"skill_alterations": {}, ## skill_id -> {dao_base, negative, positive, source_name, source_id}
 		"expeditions": 0,
 		"battles": 0,
 		"origin": "",
 		"origin_line": "",
 		"plot_key": "",
+		"is_anchor": false,
+		"anchor_key": "",
 	}
 	return apply_innate_passive(entry)
+
+
+func is_anchor_entry(e: Dictionary) -> bool:
+	return bool(e.get("is_anchor", false)) or str(e.get("anchor_key", "")) != ""
+
+
+func anchor_key_of(e: Dictionary) -> String:
+	var k := str(e.get("anchor_key", ""))
+	if k != "":
+		return k
+	if str(e.get("plot_key", "")) != "":
+		return str(e.get("plot_key", ""))
+	return ""
+
+
+## 圖鑑某基最近一次奪基來源名（改命具名遺產）
+func source_for_dao_base(dao_base: String) -> Dictionary:
+	var found := {}
+	for row_v in dao_base_unlock_log:
+		if not (row_v is Dictionary):
+			continue
+		var row: Dictionary = row_v
+		if str(row.get("base", "")) == dao_base:
+			found = row
+	return found
+
+
+func _memorial_echo_for_fate(fate: String, name_s: String) -> String:
+	match fate:
+		"duoji":
+			return "鎮上私語：%s 已不在寄居之列。" % name_s
+		"voluntary":
+			return "有人說 %s 是自己走的。" % name_s
+		"sacrifice":
+			return "有人不敢提 %s 的名字。" % name_s
+		"wipe":
+			return "秘境之後，再沒人見過 %s。" % name_s
+		_:
+			return "%s 的名字留在空位上。" % name_s
+
+
+func push_memorial_from_entry(e: Dictionary, fate: String, echo: String = "") -> void:
+	var name_s := str(e.get("display_name", e.get("id", "?")))
+	var item := {
+		"id": str(e.get("id", "")),
+		"display_name": name_s,
+		"innate_dao_base": str(e.get("innate_dao_base", "")),
+		"dao_path": str(e.get("dao_path", "")),
+		"expeditions": int(e.get("expeditions", 0)),
+		"battles": int(e.get("battles", 0)),
+		"fate": fate,
+		"echo": echo if echo != "" else _memorial_echo_for_fate(fate, name_s),
+		"is_anchor": is_anchor_entry(e),
+		"anchor_key": anchor_key_of(e),
+		"origin_line": str(e.get("origin_line", e.get("origin", ""))),
+	}
+	memorial.append(item)
+
+
+func push_memorial_from_snap(snap: Dictionary, fate: String) -> void:
+	push_memorial_from_entry(snap, fate)
+
+
+func log_heavy_blow(kind: String, name_s: String, id_s: String, detail: Dictionary = {}) -> void:
+	var row := {
+		"kind": kind,
+		"name": name_s,
+		"id": id_s,
+		"expedition_index": expedition_index,
+	}
+	for k in detail:
+		row[k] = detail[k]
+	heavy_blow_log.append(row)
+
+
+func fate_label(fate: String) -> String:
+	match fate:
+		"duoji":
+			return "奪基"
+		"voluntary":
+			return "自願殉隊"
+		"sacrifice":
+			return "獻祭"
+		"wipe":
+			return "失踪"
+		_:
+			return fate
+
+
+func find_memorial(id: String) -> Dictionary:
+	for e in memorial:
+		if e is Dictionary and str(e.get("id", "")) == id:
+			return e
+	return {}
 
 
 func find_roster(id: String) -> Dictionary:
@@ -787,17 +930,25 @@ func apply_inbound_and_clear_outbound() -> Dictionary:
 			if snap is Dictionary and bool((snap as Dictionary).get("sacrificed", false)):
 				var name_s := str((snap as Dictionary).get("display_name", mid))
 				var voluntary := bool((snap as Dictionary).get("voluntary", false))
+				var fate_s := "voluntary" if voluntary else "sacrifice"
+				var mem_src: Dictionary = snap as Dictionary
 				if idx >= 0:
+					mem_src = roster[idx]
 					roster.remove_at(idx)
+				push_memorial_from_entry(mem_src, fate_s)
 				if voluntary:
+					log_heavy_blow("voluntary", name_s, mid, {"arc": true})
 					lost_names.append("%s（自願殉隊）" % name_s)
 				else:
+					log_heavy_blow("sacrifice", name_s, mid, {})
 					lost_names.append("%s（獻祭）" % name_s)
 				continue
 			if idx < 0:
 				continue
 			var e_lost: Dictionary = roster[idx]
 			lost_names.append(str(e_lost.get("display_name", mid)))
+			push_memorial_from_entry(e_lost, "wipe")
+			log_heavy_blow("wipe", str(e_lost.get("display_name", mid)), mid, {})
 			roster.remove_at(idx)
 		if not lost_names.is_empty():
 			rumor += 1
@@ -831,11 +982,16 @@ func apply_inbound_and_clear_outbound() -> Dictionary:
 		if bool(s.get("sacrificed", false)):
 			var name_s := str(s.get("display_name", mid))
 			var voluntary := bool(s.get("voluntary", false))
+			var fate_s := "voluntary" if voluntary else "sacrifice"
+			var e_sac: Dictionary = roster[idx]
+			push_memorial_from_entry(e_sac, fate_s)
 			roster.remove_at(idx)
 			if voluntary:
+				log_heavy_blow("voluntary", name_s, mid, {"arc": true})
 				lines.append("%s 自願殉隊，移出名冊（無流言）。" % name_s)
 			else:
 				rumor += 1
+				log_heavy_blow("sacrifice", name_s, mid, {})
 				lines.append("%s 被獻祭，移出名冊。流言 +1（現 %d）。" % [name_s, rumor])
 			continue
 		var e: Dictionary = roster[idx]
@@ -916,8 +1072,10 @@ func try_duoji(victim_id: String) -> Dictionary:
 	var innate := str(e.get("innate_dao_base", ""))
 	if innate == "":
 		innate = roll_innate_dao_base(str(e.get("dao_path", Combatant.DAO_SWORD)))
+	push_memorial_from_entry(e, "duoji")
 	roster.remove_at(idx)
 	rumor += 1
+	duoji_count_total += 1
 	var quality := "常"
 	if bool(e.get("possessed_return", false)) and bool(e.get("severely_wounded", false)):
 		quality = "優"
@@ -940,6 +1098,11 @@ func try_duoji(victim_id: String) -> Dictionary:
 		"from_id": victim_id,
 		"duplicate": duplicate,
 	})
+	log_heavy_blow("duoji", name_v, victim_id, {
+		"dao_base": innate,
+		"duplicate": duplicate,
+		"unlocked": unlocked_now,
+	})
 	var msg := "奪基·%s（天生「%s」）。得道種（%s）。流言 +1（現 %d）。" % [
 		name_v, innate, quality, rumor,
 	]
@@ -947,7 +1110,7 @@ func try_duoji(victim_id: String) -> Dictionary:
 		msg += " 道基「%s」入圖鑑。" % innate
 	else:
 		msg += " 「%s」已解鎖，僅收道種（品質較差）。" % innate
-	msg += "\n鎮上有人私語：又少了一個寄居的。"
+	msg += "\n鎮上有人私語：又少了一個寄居的。名冊留空位。"
 	return {
 		"ok": true,
 		"msg": msg,
@@ -955,6 +1118,7 @@ func try_duoji(victim_id: String) -> Dictionary:
 		"unlocked": unlocked_now,
 		"dao_base": innate,
 		"duplicate": duplicate,
+		"from_name": name_v,
 	}
 
 
@@ -1036,7 +1200,7 @@ func format_dao_base_block(d: Dictionary) -> String:
 	var ni: Dictionary = d.get("negative_info", {}) as Dictionary
 	var lines: PackedStringArray = PackedStringArray()
 	lines.append("[b]已錄道基 · %s[/b]" % base)
-	lines.append("來源角色：%s" % src_s)
+	lines.append("奪自 · %s" % src_s)
 	if not bool(d.get("table_ready", false)):
 		lines.append("[color=%s]異化表未開放（僅圖鑑登錄）。[/color]" % InkUI.LOG_MUTED)
 		return "\n".join(lines)
@@ -1379,23 +1543,33 @@ func try_gaiming(
 	var pool: Array = prev["positives"] as Array
 	var pick: String = str(pool[randi() % pool.size()])
 	var neg := str(prev.get("negative", ""))
+	var src := source_for_dao_base(base)
+	var src_name := str(src.get("from_name", ""))
+	var src_id := str(src.get("from_id", ""))
 	alts[skill_id] = {
 		"dao_base": base,
 		"negative": neg,
 		"positive": pick,
 		"seed_quality": str(used_seed.get("quality", "")),
+		"source_name": src_name,
+		"source_id": src_id,
 	}
 	e["skill_alterations"] = alts
 	roster[idx] = e
 	var sk_name := skill_display_name(str(e.get("dao_path", "")), skill_id)
+	var legacy := ("刻自·%s" % src_name) if src_name != "" else "刻自·（佚名）"
 	return {
 		"ok": true,
-		"msg": "改命完成：%s ←「%s」· %s＋%s（不可撤銷）。" % [sk_name, base, neg, pick],
+		"msg": "改命完成：%s ←「%s」· %s＋%s（%s；不可撤銷）。" % [
+			sk_name, base, neg, pick, legacy,
+		],
 		"positive": pick,
 		"negative": neg,
 		"dao_base": base,
 		"skill_name": sk_name,
 		"seed_quality": str(used_seed.get("quality", "")),
+		"source_name": src_name,
+		"source_id": src_id,
 	}
 
 

@@ -398,9 +398,66 @@ func perform_skill(
 		target = caster
 	var result2: Dictionary = CombatMath.resolve_skill(rng, caster, target, skill, karma_mods())
 	append_log(str(result2.get("log", "")))
+	_try_junshi_followup(caster, target, sd, result2)
 	_after_skill_side_effects(caster, sd)
 	check_battle_end()
 	return result2
+
+
+## 軍勢：施放 20%；若本次擊殺再＋30%，對另一存活敵追擊同技一刀。
+func _try_junshi_followup(
+	caster: Combatant,
+	primary: Combatant,
+	sd: SkillData,
+	result: Dictionary
+) -> void:
+	if caster == null or not caster.is_alive() or sd == null or not sd.junshi_enabled:
+		return
+	if sd.is_heal() or sd.is_buff() or sd.is_self_cast():
+		return
+	var killed := false
+	if primary != null and not primary.is_alive():
+		killed = true
+	elif int(result.get("damage_dealt", 0)) > 0 and primary != null and primary.hp <= 0:
+		killed = true
+	var chance: float = GameSession.JUNSHI_CAST_CHANCE
+	if killed:
+		chance += GameSession.JUNSHI_KILL_BONUS
+	if rng.randf() >= chance:
+		return
+	var foes: Array[Combatant] = []
+	for c in living(Combatant.CombatSide.ENEMY if caster.is_ally() else Combatant.CombatSide.ALLY):
+		if primary != null and c.id == primary.id:
+			continue
+		if Targeting.can_target(sd, caster, c):
+			foes.append(c)
+	if foes.is_empty():
+		## 射程外：仍允許對任一存活敵硬追（軍勢不講禮）
+		for c in living(Combatant.CombatSide.ENEMY if caster.is_ally() else Combatant.CombatSide.ALLY):
+			if primary != null and c.id == primary.id:
+				continue
+			foes.append(c)
+	if foes.is_empty():
+		return
+	var next: Combatant = foes[rng.randi() % foes.size()]
+	## 追擊不再付自傷／心魔代價（已在首段施放結算）
+	var follow_sk: SkillData = sd.duplicate(true) as SkillData
+	if follow_sk != null:
+		follow_sk.self_hp_cost = 0
+		follow_sk.self_heart_demon = 0
+		follow_sk.junshi_enabled = false
+	var follow: Dictionary = CombatMath.resolve_attack(
+		rng, caster, next, follow_sk if follow_sk else sd, karma_mods()
+	)
+	follow["junshi"] = true
+	result["junshi_followup"] = follow
+	result["junshi_target_id"] = next.id
+	append_log("〔軍勢〕%s 刃勢未收，再襲 %s！" % [caster.display_name, next.display_name])
+	append_log(str(follow.get("log", "")))
+	if int(result.get("damage_dealt", 0)) >= 0:
+		result["damage_dealt"] = int(result.get("damage_dealt", 0)) + int(follow.get("damage_dealt", 0))
+	if bool(follow.get("crit", false)):
+		result["crit"] = true
 
 
 func _begin_windup(caster: Combatant, target: Combatant, skill: SkillData) -> Dictionary:
@@ -408,6 +465,7 @@ func _begin_windup(caster: Combatant, target: Combatant, skill: SkillData) -> Di
 	caster.windup_pending = {
 		"skill_id": String(skill.skill_id),
 		"target_id": tid,
+		"target_name": target.display_name if target != null else "",
 	}
 	caster.add_or_refresh_status(Combatant.STATUS_WINDUP, 2)
 	var result: Dictionary = {
@@ -487,9 +545,12 @@ func _perform_row_attack(caster: Combatant, _anchor: Combatant, skill: SkillData
 		(result["hits"] as Array).append(one)
 	result["damage_dealt"] = total
 	result["crit"] = any_crit
+	CombatMath.apply_self_hp_cost(caster, skill, result)
 	result["log"] = "%s 使出「%s」掃同排：%s。" % [
 		caster.display_name, skill.skill_name, "，".join(bits),
 	]
+	if int(result.get("self_hp_damage", 0)) > 0:
+		result["log"] = str(result["log"]) + "自傷%d。" % int(result["self_hp_damage"])
 	append_log(str(result["log"]))
 	return result
 
@@ -517,9 +578,12 @@ func _perform_column_heal(caster: Combatant, anchor: Combatant, skill: SkillData
 		bits.append("%s+%d" % [m.display_name, h])
 	caster.add_heart_demon(1)
 	result["healed_total"] = total
+	CombatMath.apply_self_hp_cost(caster, skill, result)
 	result["log"] = "%s 使出「%s」覆同欄：%s。" % [
 		caster.display_name, skill.skill_name, "，".join(bits),
 	]
+	if int(result.get("self_hp_damage", 0)) > 0:
+		result["log"] = str(result["log"]) + "自傷%d。" % int(result["self_hp_damage"])
 	append_log(str(result["log"]))
 	return result
 
@@ -1120,7 +1184,7 @@ func perform_breathe(actor: Combatant) -> Dictionary:
 	var breathe_mult: float = karma_breathe_relief_mult()
 	var relieved: int = actor.breathe(breathe_mult)
 	actor.add_or_refresh_status(
-		Combatant.STATUS_FORTIFY,
+		Combatant.STATUS_GUARD,
 		Combatant.BREATHE_FORTIFY_TURNS,
 		1,
 		Combatant.BREATHE_FORTIFY_DEFENSE
@@ -1269,6 +1333,61 @@ func enemy_ai_act() -> Dictionary:
 	return perform_skill(attacker, choice["target"], choice["skill"])
 
 
+## 精英／頭目意向預覽（不消耗 RNG）；{skill, target, skill_name, target_name, windup}
+func preview_enemy_intent(attacker: Combatant) -> Dictionary:
+	if attacker == null or not attacker.is_alive() or attacker.is_ally():
+		return {}
+	if not _is_telegraph_enemy(attacker):
+		return {}
+	if attacker.has_windup_pending():
+		var sid: String = str(attacker.windup_pending.get("skill_id", ""))
+		var tid: String = str(attacker.windup_pending.get("target_id", ""))
+		var sk: SkillData = attacker.get_skill(sid)
+		var tgt: Combatant = get_by_id(tid)
+		return {
+			"windup": true,
+			"skill": sk,
+			"target": tgt,
+			"skill_name": sk.skill_name if sk != null else sid,
+			"target_name": tgt.display_name if tgt != null else "？",
+		}
+	var saved: int = rng.state
+	var choice: Dictionary = _pick_enemy_action(attacker)
+	if choice.is_empty():
+		choice = _pick_enemy_fallback_melee(attacker)
+	rng.state = saved
+	if choice.is_empty():
+		return {}
+	var skill: SkillData = choice.get("skill") as SkillData
+	var target: Combatant = choice.get("target") as Combatant
+	return {
+		"windup": false,
+		"skill": skill,
+		"target": target,
+		"skill_name": skill.skill_name if skill != null else "？",
+		"target_name": target.display_name if target != null else "？",
+	}
+
+
+static func _is_telegraph_enemy(c: Combatant) -> bool:
+	if c == null or c.is_ally():
+		return false
+	if c.is_elite:
+		return true
+	var profile: String = str(c.ai_profile)
+	return profile.begins_with("boss") or profile.begins_with("elite")
+
+
+func intent_line_for(attacker: Combatant) -> String:
+	var intent: Dictionary = preview_enemy_intent(attacker)
+	if intent.is_empty():
+		return ""
+	var verb: String = "蓄" if bool(intent.get("windup", false)) else "欲"
+	return "%s「%s」→%s" % [
+		verb, str(intent.get("skill_name", "？")), str(intent.get("target_name", "？")),
+	]
+
+
 func _pick_enemy_action(attacker: Combatant) -> Dictionary:
 	## 暗黑地牢式：評分只作權重，再加權隨機，避免永遠點同一人。
 	var options: Array[Dictionary] = []
@@ -1383,7 +1502,7 @@ static func make_party_allies() -> Array[Combatant]:
 		{
 			"dao_path": Combatant.DAO_SWORD,
 			"max_hp": 21, "attack_power": 5, "defense": 1,
-			"dodge_chance": 0.22, "crit_chance": 0.28, "crit_multiplier": 2.1,
+			"dodge_chance": 0.22, "crit_chance": 0.28, "crit_multiplier": 1.85,
 			"heart_demon": 18, "max_heart_demon": 100, "speed": 16,
 			"skills": _sword_skills(),
 		}
@@ -1414,17 +1533,17 @@ static func make_party_allies() -> Array[Combatant]:
 static func _sword_skills() -> Array:
 	var basic := SkillData.make_attack(
 		"smoke_pierce", "殘影刺",
-		"穩妥中距一擊。", 1.0, 1, 2
+		"影未到，鋒已過中線。", 1.0, 2
 	)
 	var heavy := SkillData.make_attack(
 		"ask_blade", "問心斬",
-		"強力一擊，逼出自身心魔。", 1.35, 1, 2
+		"一刀問心，心魔先答。", 1.25, 2
 	)
 	heavy.self_heart_demon = 6
 	var focus := SkillData.new()
 	focus.skill_id = &"sword_focus"
 	focus.skill_name = "凝鋒"
-	focus.description = "集氣：數回合內輸出提升。"
+	focus.description = "劍意收回刃裏，待下一息。"
 	focus.target_type = SkillData.TargetType.SELF
 	focus.effect_kind = SkillData.EffectKind.BUFF
 	focus.skill_tag = SkillData.SkillTag.SUPPORT
@@ -1437,14 +1556,14 @@ static func _sword_skills() -> Array:
 static func _body_skills() -> Array:
 	var mark := SkillData.make_attack(
 		"pulse_fist", "鎮脈拳",
-		"近戰一擊並施加易傷。", 1.0, 1, 1
+		"拳落脈門，力氣散開難聚。", 1.0, 1
 	)
 	mark.apply_vulnerable_turns = 2
 	mark.skill_tag = SkillData.SkillTag.WEAKEN
 	var taunt := SkillData.new()
 	taunt.skill_id = &"bone_guard"
 	taunt.skill_name = "沉骨守"
-	taunt.description = "嘲諷敵人並短暫提高自身防禦。"
+	taunt.description = "骨沉入地，逼人先打自己。"
 	taunt.target_type = SkillData.TargetType.SELF
 	taunt.effect_kind = SkillData.EffectKind.BUFF
 	taunt.skill_tag = SkillData.SkillTag.DEFENSE
@@ -1455,7 +1574,7 @@ static func _body_skills() -> Array:
 	taunt.range_max = 0
 	var smash := SkillData.make_attack(
 		"earth_rift", "裂地撼",
-		"近戰破勢，並給自己反震。", 0.9, 1, 1
+		"地脈一震，勢破而力仍反噬。", 0.9, 1
 	)
 	smash.apply_break_turns = 2
 	smash.apply_countershock_stacks = 1
@@ -1466,17 +1585,17 @@ static func _body_skills() -> Array:
 static func _alchemy_skills() -> Array:
 	var heal := SkillData.make_heal(
 		"life_dregs", "續命散",
-		"單體治療，並壓下少許心魔。", 7
+		"苦藥壓命，順便壓一點心火。", 7
 	)
 	heal.heal_heart_demon = 3
 	var col := SkillData.make_heal(
 		"mist_salve", "霧療散",
-		"治療同欄全體（量較小）。", 3
+		"霧過同列，傷只退半寸。", 3
 	)
 	col.target_type = SkillData.TargetType.ALLY_COLUMN
 	var poison := SkillData.make_attack(
 		"toxin_needle", "試毒針",
-		"遠距帶毒，可疊層。", 0.85, 1, 3
+		"遠針帶毒，一層一層往裏鑽。", 0.85, 4
 	)
 	poison.apply_poison_stacks = 2
 	poison.skill_tag = SkillData.SkillTag.WEAKEN
@@ -1523,11 +1642,43 @@ static func make_ally_from_roster_entry(entry: Dictionary) -> Combatant:
 					str(a.get("positive", "")),
 				]
 				(sk as SkillData).description = str((sk as SkillData).description) + note
-				# P2：自損＝施放時心魔微升（可讀不潔）；正面詞條暫作文案標記
-				if str(a.get("negative", "")) == "自損":
-					(sk as SkillData).self_heart_demon = maxi(
-						(sk as SkillData).self_heart_demon, 4
+				# 任意道基改命：效能小幅加強
+				if not (sk as SkillData).is_heal() and not (sk as SkillData).is_buff():
+					(sk as SkillData).power_multiplier += GameSession.GAIMING_EFFICACY_BONUS
+				elif (sk as SkillData).is_heal():
+					(sk as SkillData).heal_amount = maxi(
+						1,
+						int(round(float((sk as SkillData).heal_amount) * (1.0 + GameSession.GAIMING_EFFICACY_BONUS)))
 					)
+				# 自損＝施放自傷 HP；心魔詞條若有則與技能原代價疊加（+=），不取高
+				if str(a.get("negative", "")) == "自損":
+					(sk as SkillData).self_hp_cost += GameSession.RUIJIN_SELF_HP_COST
+				var hd_add: int = int(a.get("self_heart_demon_add", 0))
+				if hd_add > 0:
+					(sk as SkillData).self_heart_demon += hd_add
+				var pos := str(a.get("positive", ""))
+				match pos:
+					"凝練":
+						if not (sk as SkillData).is_heal() and not (sk as SkillData).is_buff():
+							(sk as SkillData).power_multiplier += GameSession.NINGLIAN_EFFICACY_BONUS
+					"軍勢":
+						(sk as SkillData).junshi_enabled = true
+					"破甲":
+						(sk as SkillData).apply_armor_break_turns = maxi(
+							(sk as SkillData).apply_armor_break_turns, 2
+						)
+						(sk as SkillData).armor_break_defense = maxi(
+							(sk as SkillData).armor_break_defense, 1
+						)
+					"荊棘":
+						(sk as SkillData).apply_countershock_stacks = maxi(
+							(sk as SkillData).apply_countershock_stacks, 1
+						)
+					"割脈":
+						## 治療目標獲短暫攻勢；用集氣近似「銳利」
+						(sk as SkillData).apply_focus_turns = maxi(
+							(sk as SkillData).apply_focus_turns, 2
+						)
 	var c := Combatant.new(
 		str(entry.get("id", "ally")),
 		str(entry.get("display_name", "棄徒")),
