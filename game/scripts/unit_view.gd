@@ -1,5 +1,5 @@
 extends Panel
-## 戰場格（暗黑地牢風）：圖標 + 血／心魔條 + 狀態圖標。細部數值在左下名冊。
+## 戰場格：小名＋全身佔位剪影＋腳下血／心魔條。細部數值在左下名冊。
 
 signal unit_clicked(combatant: Combatant)
 signal cell_clicked(pos: Vector2i, combatant: Combatant)
@@ -25,9 +25,11 @@ var _fx_tween: Tween = null
 var _fx_home: Vector2 = Vector2.ZERO
 var _fx_home_valid: bool = false
 
-@onready var icon_label: Label = $VBox/IconLabel
+@onready var icon_label: Label = $VBox/FigureHost/IconLabel
 @onready var intent_label: Label = $VBox/IntentLabel
-@onready var status_row: HBoxContainer = $VBox/StatusRow
+@onready var figure_host: Control = $VBox/FigureHost
+@onready var figure: Control = $VBox/FigureHost/Figure
+@onready var status_row: HBoxContainer = $VBox/FigureHost/StatusRow
 @onready var empty_label: Label = $EmptyLabel
 @onready var hp_bar_host: Control = $VBox/HpBarHost
 @onready var hp_bg: ColorRect = $VBox/HpBarHost/HpBg
@@ -37,15 +39,159 @@ var _fx_home_valid: bool = false
 @onready var demon_bar_host: Control = $VBox/DemonBarHost
 @onready var demon_bg: ColorRect = $VBox/DemonBarHost/DemonBg
 @onready var demon_fill: ColorRect = $VBox/DemonBarHost/DemonFill
+var silhouette: SilhouetteDraw = null
+
+
+## 程式佔位全身剪影：冷青灰、腳底對齊、袍擺收在格內
+class SilhouetteDraw extends Control:
+	var face_right: bool = true
+	var fill: Color = Color("4A5E62")
+	var possessed: bool = false
+
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		resized.connect(queue_redraw)
+
+	func configure(ally: bool, is_possessed: bool, karma: int) -> void:
+		face_right = ally
+		possessed = is_possessed
+		if ally:
+			fill = Color("4A6268")
+		else:
+			match clampi(karma, 0, 3):
+				1:
+					fill = Color("6A5A48")
+				2:
+					fill = Color("6A4A46")
+				3:
+					fill = Color("6A403C")
+				_:
+					fill = Color("5A5652")
+		if possessed:
+			fill = fill.lerp(InkUI.XINMO, 0.4)
+		queue_redraw()
+
+	func _draw() -> void:
+		var w: float = size.x
+		var h: float = size.y
+		if w < 10.0 or h < 16.0:
+			return
+		var cx: float = w * 0.5
+		var foot_y: float = h - 1.0
+		var body_h: float = minf(h * 0.98, 140.0)
+		body_h = maxf(body_h, h * 0.92)
+		var dir: float = 1.0 if face_right else -1.0
+		var robe_w: float = minf(w * 0.46, body_h * 0.38)
+		var head_r: float = body_h * 0.11
+		var head_c := Vector2(cx + dir * body_h * 0.03, foot_y - body_h + head_r + body_h * 0.08)
+		## 笠／冠：寬扁橢圓，略偏向面向
+		var hat_w: float = head_r * 2.35
+		var hat_h: float = head_r * 0.55
+		draw_colored_polygon(
+			_ellipse(Vector2(head_c.x + dir * 1.0, head_c.y - head_r * 0.55), hat_w, hat_h),
+			fill.darkened(0.12)
+		)
+		draw_circle(head_c, head_r, fill)
+		## 袍身：上窄下寬，寬度收在格內
+		var shoulder_y: float = head_c.y + head_r * 0.85
+		var hip_y: float = foot_y - body_h * 0.22
+		var robe := PackedVector2Array([
+			Vector2(cx - robe_w * 0.42, shoulder_y),
+			Vector2(cx + robe_w * 0.42, shoulder_y),
+			Vector2(cx + robe_w * 0.72, hip_y),
+			Vector2(cx + robe_w * 0.58, foot_y),
+			Vector2(cx - robe_w * 0.58, foot_y),
+			Vector2(cx - robe_w * 0.72, hip_y),
+		])
+		draw_colored_polygon(robe, fill)
+		## 前袖：標示朝向
+		var sleeve := PackedVector2Array([
+			Vector2(cx + dir * robe_w * 0.2, shoulder_y + body_h * 0.06),
+			Vector2(cx + dir * robe_w * 0.78, shoulder_y + body_h * 0.16),
+			Vector2(cx + dir * robe_w * 0.7, shoulder_y + body_h * 0.28),
+			Vector2(cx + dir * robe_w * 0.18, shoulder_y + body_h * 0.18),
+		])
+		draw_colored_polygon(sleeve, fill.darkened(0.08))
+		## 腳：對齊底邊中心
+		var foot_w: float = robe_w * 0.22
+		draw_rect(Rect2(cx - foot_w * 1.3, foot_y - body_h * 0.06, foot_w, body_h * 0.06), fill.darkened(0.15))
+		draw_rect(Rect2(cx + foot_w * 0.3, foot_y - body_h * 0.06, foot_w, body_h * 0.06), fill.darkened(0.15))
+
+	func _ellipse(center: Vector2, rx: float, ry: float) -> PackedVector2Array:
+		var pts := PackedVector2Array()
+		for i in range(16):
+			var a: float = TAU * float(i) / 16.0
+			pts.append(center + Vector2(cos(a) * rx, sin(a) * ry))
+		return pts
 
 
 func _ready() -> void:
 	gui_input.connect(_on_gui_input)
 	mouse_entered.connect(_on_mouse_entered)
 	mouse_exited.connect(_on_mouse_exited)
+	_ensure_silhouette()
 	if hp_bar_host:
 		hp_bar_host.resized.connect(_on_hp_bar_resized)
+	if figure_host:
+		figure_host.resized.connect(_on_figure_host_resized)
+	_sync_figure_rect()
 	refresh()
+
+
+func _ensure_silhouette() -> void:
+	if figure == null:
+		figure = get_node_or_null("VBox/FigureHost/Figure") as Control
+	if figure == null:
+		return
+	var old: Node = figure.get_node_or_null("Silhouette")
+	if old is SilhouetteDraw:
+		silhouette = old as SilhouetteDraw
+		return
+	var drawn := SilhouetteDraw.new()
+	drawn.name = "Silhouette"
+	drawn.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	drawn.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	figure.add_child(drawn)
+	if old != null:
+		old.queue_free()
+	silhouette = drawn
+
+
+func _on_figure_host_resized() -> void:
+	_sync_figure_rect()
+	_place_status_row()
+	if silhouette:
+		silhouette.queue_redraw()
+
+
+func _sync_figure_rect() -> void:
+	if figure == null or figure_host == null:
+		return
+	## 僅在靜止時對齊宿主；演出中保留位移
+	if _fx_tween == null or not _fx_tween.is_running():
+		figure.position = Vector2.ZERO
+	figure.size = figure_host.size
+	if silhouette:
+		silhouette.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+
+func _place_status_row() -> void:
+	if status_row == null or figure_host == null:
+		return
+	var ally: bool = combatant == null or combatant.is_ally()
+	status_row.alignment = BoxContainer.ALIGNMENT_BEGIN if ally else BoxContainer.ALIGNMENT_END
+	## 我方標在左側、敵方標在右側，避開臉與腳下血條
+	if ally:
+		status_row.set_anchors_preset(Control.PRESET_TOP_LEFT)
+		status_row.offset_left = 2.0
+		status_row.offset_right = minf(78.0, figure_host.size.x * 0.55)
+	else:
+		status_row.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+		status_row.offset_right = -2.0
+		status_row.offset_left = -minf(78.0, figure_host.size.x * 0.55)
+	status_row.offset_top = 2.0
+	status_row.offset_bottom = 16.0
+	status_row.grow_horizontal = Control.GROW_DIRECTION_END if ally else Control.GROW_DIRECTION_BEGIN
 
 
 func bind(c: Combatant) -> void:
@@ -140,8 +286,12 @@ static func karma_enemy_colors(tier: int) -> Dictionary:
 func _set_body_visible(v: bool) -> void:
 	if icon_label:
 		icon_label.visible = v
+		if figure_host:
+			figure_host.visible = v
 	if intent_label and not v:
 		intent_label.visible = false
+	if figure_host:
+		figure_host.visible = v
 	if status_row:
 		status_row.visible = v
 	if hp_bar_host:
@@ -190,13 +340,27 @@ func refresh() -> void:
 				combatant.dao_path if combatant.dao_path != "" else ("敵" if not combatant.is_ally() else ""),
 			]
 		var name_len: int = icon_label.text.length()
-		InkUI.apply_label_font(icon_label, 13 if name_len <= 5 else 11, false, InkUI.INK)
+		InkUI.apply_label_font(icon_label, 11 if name_len <= 5 else 10, false, InkUI.INK)
+		icon_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 
 	_refresh_hp_bar()
 	_refresh_demon_bar()
 	_rebuild_status_icons()
+	_refresh_silhouette()
+	_place_status_row()
 	_apply_unit_style()
 	_update_modulate()
+
+
+func _refresh_silhouette() -> void:
+	_ensure_silhouette()
+	if silhouette == null or combatant == null:
+		return
+	silhouette.configure(
+		combatant.is_ally(),
+		combatant.uses_heart_demon() and combatant.possessed,
+		karma_tier if karma_tier >= 0 else 0
+	)
 
 
 func _apply_empty_style() -> void:
@@ -417,18 +581,27 @@ func _rebuild_demon_clear_mark() -> void:
 	demon_bar_host.add_child(mark)
 
 
+func _fx_target() -> Control:
+	return figure if figure != null else self
+
+
 func _capture_fx_home() -> void:
 	if not _fx_home_valid:
-		_fx_home = position
+		_fx_home = Vector2.ZERO
 		_fx_home_valid = true
+	var t: Control = _fx_target()
+	t.position = _fx_home
+	t.scale = Vector2.ONE
 
 
 func reset_fx_pose() -> void:
 	if _fx_tween != null:
 		_fx_tween.kill()
 		_fx_tween = null
-	if _fx_home_valid:
-		position = _fx_home
+	var t: Control = _fx_target()
+	t.position = Vector2.ZERO
+	t.scale = Vector2.ONE
+	t.modulate = Color.WHITE
 	scale = Vector2.ONE
 	modulate.a = 1.0
 	_update_modulate()
@@ -441,6 +614,10 @@ func clear_fx_state() -> void:
 		_fx_tween.kill()
 		_fx_tween = null
 	_fx_home_valid = false
+	var t: Control = _fx_target()
+	t.position = Vector2.ZERO
+	t.scale = Vector2.ONE
+	t.modulate = Color.WHITE
 	scale = Vector2.ONE
 	modulate.a = 1.0
 	_update_modulate()
@@ -454,11 +631,12 @@ func play_lunge(delta: Vector2) -> void:
 	_capture_fx_home()
 	if _fx_tween != null:
 		_fx_tween.kill()
-	position = _fx_home
+	var t: Control = _fx_target()
+	t.position = _fx_home
 	_fx_tween = create_tween()
 	_fx_tween.set_ignore_time_scale(true)
-	_fx_tween.tween_property(self, "position", _fx_home + delta, 0.07).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	_fx_tween.tween_property(self, "position", _fx_home, 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_fx_tween.tween_property(t, "position", _fx_home + delta, 0.07).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_fx_tween.tween_property(t, "position", _fx_home, 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
 ## 回復／輔助施術：輕抬＋柔亮，非攻擊拉出
@@ -466,15 +644,16 @@ func play_cast_support() -> void:
 	_capture_fx_home()
 	if _fx_tween != null:
 		_fx_tween.kill()
-	position = _fx_home
-	modulate = Color(1.08, 1.12, 1.06, 1.0)
+	var t: Control = _fx_target()
+	t.position = _fx_home
+	t.modulate = Color(1.08, 1.12, 1.06, 1.0)
 	_fx_tween = create_tween()
 	_fx_tween.set_ignore_time_scale(true)
-	_fx_tween.tween_property(self, "position", _fx_home + Vector2(0, -6), 0.1).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-	_fx_tween.parallel().tween_property(self, "scale", Vector2(1.02, 1.05), 0.1)
-	_fx_tween.tween_property(self, "position", _fx_home, 0.14).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	_fx_tween.parallel().tween_property(self, "scale", Vector2.ONE, 0.14)
-	_fx_tween.parallel().tween_property(self, "modulate", Color.WHITE, 0.14)
+	_fx_tween.tween_property(t, "position", _fx_home + Vector2(0, -6), 0.1).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	_fx_tween.parallel().tween_property(t, "scale", Vector2(1.02, 1.05), 0.1)
+	_fx_tween.tween_property(t, "position", _fx_home, 0.14).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_fx_tween.parallel().tween_property(t, "scale", Vector2.ONE, 0.14)
+	_fx_tween.parallel().tween_property(t, "modulate", Color.WHITE, 0.14)
 
 
 ## 受治療／增益：向上脈衝＋語義色閃，非受擊擊退
@@ -482,57 +661,61 @@ func play_receive_support(is_heal: bool = true) -> void:
 	_capture_fx_home()
 	if _fx_tween != null:
 		_fx_tween.kill()
+	var t: Control = _fx_target()
 	var flash: Color = Color(0.92, 1.18, 1.05, 1.0) if is_heal else Color(0.95, 1.1, 1.18, 1.0)
-	modulate = flash
+	t.modulate = flash
 	_fx_tween = create_tween()
 	_fx_tween.set_ignore_time_scale(true)
-	_fx_tween.tween_property(self, "position", _fx_home + Vector2(0, -5), 0.1).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-	_fx_tween.parallel().tween_property(self, "scale", Vector2(1.06, 1.08), 0.1)
-	_fx_tween.tween_property(self, "position", _fx_home, 0.16).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	_fx_tween.parallel().tween_property(self, "scale", Vector2.ONE, 0.16)
-	_fx_tween.parallel().tween_property(self, "modulate", Color.WHITE, 0.16)
+	_fx_tween.tween_property(t, "position", _fx_home + Vector2(0, -5), 0.1).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	_fx_tween.parallel().tween_property(t, "scale", Vector2(1.06, 1.08), 0.1)
+	_fx_tween.tween_property(t, "position", _fx_home, 0.16).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	_fx_tween.parallel().tween_property(t, "scale", Vector2.ONE, 0.16)
+	_fx_tween.parallel().tween_property(t, "modulate", Color.WHITE, 0.16)
 
 
 func play_hit_react(knock: Vector2, emphasize: bool = false) -> void:
 	_capture_fx_home()
 	if _fx_tween != null:
 		_fx_tween.kill()
-	## 更明顯閃白＋擠壓，避免「有時像沒受擊」
+	## 更明顯閃白＋擠壓，避免「有時像沒受擊」；只動角色層
+	var t: Control = _fx_target()
 	var flash: Color = Color(1.55, 1.25, 1.15, 1.0) if emphasize else Color(1.38, 1.12, 1.05, 1.0)
-	modulate = flash
-	position = _fx_home
+	t.modulate = flash
+	t.position = _fx_home
 	_fx_tween = create_tween()
 	_fx_tween.set_ignore_time_scale(true)
-	_fx_tween.tween_property(self, "position", _fx_home + knock, 0.07).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	_fx_tween.parallel().tween_property(self, "scale", Vector2(1.06, 0.90), 0.07)
-	_fx_tween.tween_property(self, "position", _fx_home, 0.15).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	_fx_tween.parallel().tween_property(self, "scale", Vector2.ONE, 0.15)
-	_fx_tween.parallel().tween_property(self, "modulate", Color.WHITE, 0.15)
+	_fx_tween.tween_property(t, "position", _fx_home + knock, 0.07).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_fx_tween.parallel().tween_property(t, "scale", Vector2(1.06, 0.90), 0.07)
+	_fx_tween.tween_property(t, "position", _fx_home, 0.15).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_fx_tween.parallel().tween_property(t, "scale", Vector2.ONE, 0.15)
+	_fx_tween.parallel().tween_property(t, "modulate", Color.WHITE, 0.15)
 
 
 func play_dodge(attack_dir: Vector2) -> void:
 	_capture_fx_home()
 	if _fx_tween != null:
 		_fx_tween.kill()
+	var t: Control = _fx_target()
 	var side := Vector2(-attack_dir.y, attack_dir.x)
 	if side.length_squared() < 0.01:
 		side = Vector2(0, -1)
 	side = side.normalized() * 12.0
 	_fx_tween = create_tween()
 	_fx_tween.set_ignore_time_scale(true)
-	_fx_tween.tween_property(self, "position", _fx_home + side, 0.08).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	_fx_tween.tween_property(self, "position", _fx_home, 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_fx_tween.tween_property(t, "position", _fx_home + side, 0.08).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_fx_tween.tween_property(t, "position", _fx_home, 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
 
 func play_death_pop() -> void:
 	_capture_fx_home()
 	if _fx_tween != null:
 		_fx_tween.kill()
+	var t: Control = _fx_target()
 	_fx_tween = create_tween()
 	_fx_tween.set_ignore_time_scale(true)
-	_fx_tween.tween_property(self, "scale", Vector2(1.08, 0.88), 0.06)
-	_fx_tween.tween_property(self, "scale", Vector2(0.92, 0.92), 0.16)
-	_fx_tween.parallel().tween_property(self, "modulate:a", 0.35, 0.16)
+	_fx_tween.tween_property(t, "scale", Vector2(1.08, 0.88), 0.06)
+	_fx_tween.tween_property(t, "scale", Vector2(0.92, 0.92), 0.16)
+	_fx_tween.parallel().tween_property(t, "modulate:a", 0.35, 0.16)
 
 
 func show_float_text(lines: Array, emphasize: bool = false) -> void:

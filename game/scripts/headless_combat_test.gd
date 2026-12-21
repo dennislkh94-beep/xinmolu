@@ -33,6 +33,7 @@ func _init() -> void:
 	failures += _test_enemy_crit_adds_heart_demon()
 	failures += _test_frontier_push_when_front_empty()
 	failures += _test_battlefield_layout_no_overlap_after_push()
+	failures += _test_battlefield_layout_three_rows_fit_target_height()
 	failures += _test_combat_feedback_constants()
 	failures += _test_default_party_positions()
 	failures += _test_enemy_can_target_allies()
@@ -560,7 +561,43 @@ func _test_battlefield_layout_no_overlap_after_push() -> int:
 				var b: Rect2 = row[i + 1]
 				ok = ok and a.end.x <= b.position.x + 0.05
 				ok = ok and a.size.x > 8.0 and b.size.x > 8.0
+	## 目標戰場高度下亦不得水平重疊
+	for split2 in [BattleState.ENEMY_MIN_X, BattleState.GRID_W - 1]:
+		var layout2: Dictionary = BattlefieldLayoutScript.compute(1256.0, 430.0, split2)
+		var cells2: Dictionary = layout2.get("cells", {}) as Dictionary
+		for y2 in range(BattleState.GRID_H):
+			var row2: Array[Rect2] = []
+			for x2 in range(BattleState.GRID_W):
+				row2.append(cells2[Vector2i(x2, y2)] as Rect2)
+			row2.sort_custom(func(a: Rect2, b: Rect2) -> bool: return a.position.x < b.position.x)
+			for i2 in range(row2.size() - 1):
+				ok = ok and row2[i2].end.x <= row2[i2 + 1].position.x + 0.05
 	return _expect(ok, "battlefield_layout_no_overlap_after_push")
+
+
+func _test_battlefield_layout_three_rows_fit_target_height() -> int:
+	## 1280×720 須先露出頂欄／底欄；戰場約 1256×430，三排格仍完整落在戰場內
+	var bw: float = 1256.0
+	var bh: float = 430.0
+	var ok: bool = true
+	for split in [BattleState.ENEMY_MIN_X, BattleState.ENEMY_MIN_X + 1, BattleState.GRID_W - 1]:
+		var layout: Dictionary = BattlefieldLayoutScript.compute(bw, bh, split)
+		var cells: Dictionary = layout.get("cells", {}) as Dictionary
+		var front_h: float = 0.0
+		var back_h: float = 999.0
+		for y in range(BattleState.GRID_H):
+			for x in range(BattleState.GRID_W):
+				var r: Rect2 = cells[Vector2i(x, y)] as Rect2
+				ok = ok and r.position.x >= -0.05 and r.position.y >= -0.05
+				ok = ok and r.end.x <= bw + 0.05 and r.end.y <= bh + 0.05
+				ok = ok and r.size.x > 8.0 and r.size.y > 8.0
+				if y == BattleState.GRID_H - 1:
+					front_h = maxf(front_h, r.size.y)
+				if y == 0:
+					back_h = minf(back_h, r.size.y)
+		ok = ok and front_h >= 120.0 and front_h <= 172.0
+		ok = ok and back_h >= 110.0
+	return _expect(ok, "battlefield_layout_three_rows_fit_target_height")
 
 
 func _test_combat_feedback_constants() -> int:
@@ -902,3 +939,5 @@ func _test_karma_tiers_and_combat_mods() -> int:
 		ok_bounds and ok_lock and ok_mods and ok_breathe and ok_enemy_dmg,
 		"karma_tiers_combat_mods"
 	)
+
+

@@ -94,6 +94,7 @@ func _ready() -> void:
 		avg_demon_label.visible = false
 	_apply_ink_chrome()
 	_style_skill_panel()
+	_lock_chrome_heights()
 	_build_item_bag_slots()
 	_build_karma_bar()
 	_build_settlement_overlay()
@@ -138,8 +139,8 @@ func _apply_ink_chrome() -> void:
 	InkUI.apply_label_font(skill_unit_label, 15, false, InkUI.INK)
 	if skill_desc:
 		skill_desc.bbcode_enabled = true
-		skill_desc.fit_content = true
-		skill_desc.scroll_active = false
+		skill_desc.fit_content = false
+		skill_desc.scroll_active = true
 		skill_desc.meta_underlined = false
 		InkUI.apply_richtext_font(skill_desc, 13, InkUI.SECONDARY)
 		if not skill_desc.meta_hover_started.is_connected(_on_skill_desc_meta_hover):
@@ -173,7 +174,7 @@ func _build_karma_bar() -> void:
 	## 水平跟 VBox 伸展即可；勿用戰場像素寬當 min_size（會撐破 Margin／觸發再排版）。
 	karma_bar_host = PanelContainer.new()
 	karma_bar_host.name = "KarmaBar"
-	karma_bar_host.custom_minimum_size = Vector2(0, 26)
+	karma_bar_host.custom_minimum_size = Vector2(0, 20)
 	karma_bar_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	karma_bar_host.add_theme_stylebox_override("panel", InkUI.panel_style(InkUI.PANEL, InkUI.STROKE, 3))
 
@@ -234,6 +235,44 @@ func _style_skill_panel() -> void:
 	_style_sacrifice_button(sacrifice_button)
 
 
+func _lock_chrome_heights() -> void:
+	## 點選後說明／檢視變長時，禁止撐高底欄或技能列去擠戰場
+	if skill_panel:
+		skill_panel.clip_contents = true
+		skill_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	if skill_desc:
+		skill_desc.fit_content = false
+		skill_desc.scroll_active = true
+	var bottom := get_node_or_null("Margin/VBox/Bottom") as Control
+	if bottom:
+		bottom.clip_contents = true
+		bottom.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	if inspect_stats:
+		inspect_stats.fit_content = false
+		inspect_stats.scroll_active = true
+	_wrap_inspect_skills_scroll()
+
+
+func _wrap_inspect_skills_scroll() -> void:
+	if inspect_skills == null:
+		return
+	var parent: Node = inspect_skills.get_parent()
+	if parent == null or parent is ScrollContainer:
+		return
+	var scroll := ScrollContainer.new()
+	scroll.name = "InspectSkillsScroll"
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.custom_minimum_size = Vector2(0, 0)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	var idx: int = inspect_skills.get_index()
+	parent.remove_child(inspect_skills)
+	scroll.add_child(inspect_skills)
+	parent.add_child(scroll)
+	parent.move_child(scroll, idx)
+	inspect_skills.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+
+
 func _style_utility_button(btn: Button) -> void:
 	var normal := InkUI.button_style(InkUI.UTILITY_BTN, InkUI.UTILITY_BORDER, 3)
 	btn.add_theme_stylebox_override("normal", normal)
@@ -253,8 +292,8 @@ func _style_utility_button(btn: Button) -> void:
 func _style_sacrifice_button(btn: Button) -> void:
 	var normal := InkUI.button_style(InkUI.SACRIFICE_BTN, InkUI.SACRIFICE_BTN_BORDER, 6)
 	normal.set_border_width_all(2)
-	normal.content_margin_top = 12
-	normal.content_margin_bottom = 12
+	normal.content_margin_top = 4
+	normal.content_margin_bottom = 4
 	btn.add_theme_stylebox_override("normal", normal)
 	var hover := normal.duplicate()
 	hover.bg_color = InkUI.SACRIFICE_BTN.lightened(0.1)
@@ -369,7 +408,7 @@ func _build_grid_cells() -> void:
 	for y in range(BattleState.GRID_H):
 		for x in range(BattleState.GRID_W):
 			var cell := _make_unit_cell(unit_script)
-			cell.custom_minimum_size = Vector2(100, 64)
+			cell.custom_minimum_size = Vector2(72, 120)
 			cell.set_meta("grid_pos", Vector2i(x, y))
 			cell.tooltip_text = "格 (%d,%d)" % [x + 1, y + 1]
 			_shake_root.add_child(cell)
@@ -384,11 +423,12 @@ func _build_grid_cells() -> void:
 func _layout_iso_battlefield() -> void:
 	if battle_grid == null or cell_views.is_empty():
 		return
-	var w: float = maxf(battle_grid.size.x, 400.0)
-	var h: float = maxf(battle_grid.size.y, 220.0)
+	## 必須用實際戰場尺寸；若寫死下限，底欄一長高就會把前排裁掉，看起來像整頁上移
+	var w: float = maxf(battle_grid.size.x, 80.0)
+	var h: float = maxf(battle_grid.size.y, 80.0)
 	## 共業條只跟水平伸展，勿把 min_width 設成戰場寬——會觸發 VBox 再排版迴圈變形
 	if karma_bar_host != null:
-		karma_bar_host.custom_minimum_size = Vector2(0, 26)
+		karma_bar_host.custom_minimum_size = Vector2(0, 20)
 		karma_bar_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	## 界線前推重排前清演出／震動，避免舊 tween／fx_home 把格「浮」回舊位
 	## 演出進行中只改座標、不清 tween（否則受擊被 layout 掐掉）
@@ -397,7 +437,7 @@ func _layout_iso_battlefield() -> void:
 	var split_x: int = state.enemy_min_x if state != null else BattleState.ENEMY_MIN_X
 	var layout: Dictionary = BattlefieldLayoutScript.compute(w, h, split_x)
 	var mid_x: float = float(layout["mid_x"])
-	var pad_y: float = 10.0
+	var pad_y: float = float(layout.get("pad_y", BattlefieldLayoutScript.PAD_Y))
 	var usable_h: float = maxf(h - pad_y * 2.0, 80.0)
 	if _divider:
 		var dw: float = 4.0
@@ -443,22 +483,10 @@ func _make_unit_cell(unit_script: Script) -> Panel:
 
 	var vbox := VBoxContainer.new()
 	vbox.name = "VBox"
-	vbox.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT, Control.PRESET_MODE_MINSIZE, 3)
+	vbox.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT, Control.PRESET_MODE_MINSIZE, 2)
 	vbox.add_theme_constant_override("separation", 1)
 	vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cell.add_child(vbox)
-
-	var icon_l := Label.new()
-	icon_l.name = "IconLabel"
-	icon_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	icon_l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	icon_l.custom_minimum_size = Vector2(0, 16)
-	icon_l.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	InkUI.apply_label_font(icon_l, 13, false, InkUI.INK)
-	icon_l.autowrap_mode = TextServer.AUTOWRAP_OFF
-	icon_l.clip_text = true
-	icon_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vbox.add_child(icon_l)
 
 	var intent_l := Label.new()
 	intent_l.name = "IntentLabel"
@@ -466,24 +494,63 @@ func _make_unit_cell(unit_script: Script) -> Panel:
 	intent_l.autowrap_mode = TextServer.AUTOWRAP_OFF
 	intent_l.clip_text = true
 	intent_l.visible = false
-	intent_l.custom_minimum_size = Vector2(0, 12)
+	intent_l.custom_minimum_size = Vector2(0, 11)
 	intent_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	InkUI.apply_label_font(intent_l, 9, false, InkUI.KARMA)
 	vbox.add_child(intent_l)
 
-	## 狀態小方格在名字正下方
+	## 全身佔位區；名字疊在框左下，狀態小標疊在側邊
+	var figure_host := Control.new()
+	figure_host.name = "FigureHost"
+	figure_host.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	figure_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	figure_host.custom_minimum_size = Vector2(0, 96)
+	figure_host.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	figure_host.clip_contents = false
+	vbox.add_child(figure_host)
+
+	var figure := Control.new()
+	figure.name = "Figure"
+	## 勿 FULL_RECT：前衝／受擊要改 position，錨點會把位移吃掉或打壞
+	figure.position = Vector2.ZERO
+	figure.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	figure_host.add_child(figure)
+
+	var silhouette := Control.new()
+	silhouette.name = "Silhouette"
+	silhouette.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	silhouette.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	figure.add_child(silhouette)
+
 	var status_row := HBoxContainer.new()
 	status_row.name = "StatusRow"
-	status_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	status_row.alignment = BoxContainer.ALIGNMENT_BEGIN
 	status_row.add_theme_constant_override("separation", 2)
 	status_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	status_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	status_row.custom_minimum_size = Vector2(0, 14)
-	vbox.add_child(status_row)
+	status_row.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	status_row.offset_left = 2
+	status_row.offset_top = 2
+	status_row.offset_right = 72
+	status_row.offset_bottom = 16
+	figure_host.add_child(status_row)
+
+	var icon_l := Label.new()
+	icon_l.name = "IconLabel"
+	icon_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	icon_l.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+	icon_l.clip_text = true
+	icon_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	icon_l.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+	icon_l.offset_left = 3
+	icon_l.offset_top = -16
+	icon_l.offset_right = 88
+	icon_l.offset_bottom = -1
+	InkUI.apply_label_font(icon_l, 11, false, InkUI.INK)
+	figure_host.add_child(icon_l)
 
 	var hp_host := Control.new()
 	hp_host.name = "HpBarHost"
-	hp_host.custom_minimum_size = Vector2(0, 14)
+	hp_host.custom_minimum_size = Vector2(0, 12)
 	hp_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hp_host.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hp_host.clip_contents = true
@@ -1344,11 +1411,13 @@ func _refresh_skill_panel() -> void:
 		for skill in show_for.skills:
 			var btn := Button.new()
 			btn.text = skill.skill_name
-			btn.custom_minimum_size = Vector2(100, 32)
+			btn.custom_minimum_size = Vector2(44, 44)
 			btn.clip_text = true
+			btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			btn.tooltip_text = skill.skill_name
 			btn.pressed.connect(_on_skill_highlight.bind(show_for, skill))
 			_style_neutral_button(btn)
-			InkUI.apply_button_font(btn, 12)
+			InkUI.apply_button_font(btn, 11)
 			if highlighted_skill != null and highlighted_skill.skill_id == skill.skill_id:
 				btn.modulate = Color(1.06, 1.04, 0.98)
 			if confirmed_skill != null and confirmed_skill.skill_id == skill.skill_id:
@@ -1356,6 +1425,18 @@ func _refresh_skill_panel() -> void:
 			if ui_mode != UiMode.PICK_SKILL and ui_mode != UiMode.IDLE and ui_mode != UiMode.PICK_TARGET:
 				btn.disabled = true
 			skill_buttons.add_child(btn)
+		## 預留第四技能空框；現階段不顯示內容
+		while skill_buttons.get_child_count() < 4:
+			var reserved := Panel.new()
+			reserved.custom_minimum_size = Vector2(44, 44)
+			reserved.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			reserved.tooltip_text = "未習得"
+			var empty_style := StyleBoxFlat.new()
+			empty_style.bg_color = InkUI.EMPTY_CELL
+			empty_style.border_color = InkUI.EMPTY_BORDER
+			empty_style.set_border_width_all(1)
+			reserved.add_theme_stylebox_override("panel", empty_style)
+			skill_buttons.add_child(reserved)
 
 		if ui_mode == UiMode.PICK_MOVE:
 			_set_skill_desc_plain(
