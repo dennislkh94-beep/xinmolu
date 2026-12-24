@@ -3,8 +3,9 @@ extends Node
 
 const DAO_BASE_RUIJIN := "銳金"
 const DAO_BASE_LENGFENG := "冷鋒" ## 劍修池 stub（圖鑑可解鎖；改命表未開）
-const DAO_BASE_HOUTU := "厚土" ## 體修池 stub
-const DAO_BASE_KUGONG := "苦汞" ## 藥修池 stub
+const DAO_BASE_TUNREN := "吞刃"
+const DAO_BASE_HOUTU := "厚土"
+const DAO_BASE_KUGONG := "苦汞"
 
 const HEAL_COST_STONES := 8
 const HEAL_HP_RATIO := 0.55
@@ -26,6 +27,41 @@ const NINGLIAN_EFFICACY_BONUS := 0.15
 const JUNSHI_CAST_CHANCE := 0.20
 const JUNSHI_KILL_BONUS := 0.30
 
+## 吞刃（見 COMBAT_MATH）
+const TUNREN_HEAL_TAKEN_MULT := 0.85
+const TUNREN_SHIXIN_DEMON := 1
+const TUNREN_YINXUE_RATIO := 0.20
+const TUNREN_XUEZHAI_ATK_PER := 1
+const TUNREN_XUEZHAI_CAP := 3
+const TUNREN_XUEZHAI_TURNS := 2
+const TUNREN_XUEZHAI_HIT_STACKS := 1
+const TUNREN_XUEZHAI_KILL_STACKS := 2
+const TUNREN_XUECHANG_RATIO := 0.40
+const TUNREN_XUEBU_K := 0.50
+const TUNREN_XUEBU_CAP := 1.50
+const TUNREN_XUEYIN_TURNS := 2
+
+## 厚土
+const HOUTU_NINING_SPEED := 1
+const HOUTU_NINING_TURNS := 2
+const HOUTU_BENGQUAN_RANGE := 1
+const HOUTU_PANJIAN_CAP := 3
+const HOUTU_PANJIAN_TURNS := 4
+const HOUTU_HUCENG_RATIO := 0.10
+const HOUTU_HUCENG_TURNS := 2
+const HOUTU_YANMU_DODGE := 0.15
+const HOUTU_NIQIANG_RATIO := 0.06
+const HOUTU_NIQIANG_TURNS := 2
+
+## 苦汞
+const KUGONG_NINI_DEMON := 1
+const KUGONG_YINGJI_TURNS := 2
+const KUGONG_XUMO_RATIO := 0.45
+const KUGONG_CHENGDI_DEMON := 3
+const KUGONG_ZHIDU_STACKS := 1
+const KUGONG_XINIAN_DEMON := 2
+const KUGONG_FENJI_CHANCE := 0.50
+
 ## 銳金改命（技能層）。天生體質被動見 apply_innate_passive。
 const RUIJIN_NEGATIVE := "自損"
 const RUIJIN_POSITIVES := {
@@ -34,6 +70,30 @@ const RUIJIN_POSITIVES := {
 	"heal": ["割脈"],
 	"weaken": ["破甲"],
 	"support": [],
+}
+const TUNREN_NEGATIVE := "噬心"
+const TUNREN_POSITIVES := {
+	"attack": ["飲血", "血債", "凝練"],
+	"defense": ["血償"],
+	"heal": ["血哺"],
+	"weaken": ["血印"],
+	"support": [],
+}
+const HOUTU_NEGATIVE := "泥濘"
+const HOUTU_POSITIVES := {
+	"attack": ["崩拳"],
+	"defense": ["磐減", "護層", "凝練"],
+	"heal": [],
+	"weaken": ["掩目"],
+	"support": ["泥牆"],
+}
+const KUGONG_NEGATIVE := "汞逆"
+const KUGONG_POSITIVES := {
+	"attack": [],
+	"defense": [],
+	"heal": ["盈劑", "續汞", "澄滴", "凝練"],
+	"weaken": ["滯毒"],
+	"support": ["洗念", "分劑"],
 }
 
 ## 詞條說明（負面先讀）；數值為 P2 可讀預覽／戰鬥已接線者
@@ -78,6 +138,123 @@ const AFFIX_INFO := {
 		"numbers": "目標攻擊+2（2回合）",
 		"flavor": "不以温養，而以刀勢疏通。癒合處帶著殺氣，像剛開過的刃口。",
 	},
+	"噬心": {
+		"kind": "neg",
+		"summary": "異化技命中敵方時，撕開一名其他隊友的心防",
+		"numbers": "隨機其他存活隊友心魔+%d" % TUNREN_SHIXIN_DEMON,
+		"flavor": "刀認得血。血不一定是敵人的。",
+	},
+	"飲血": {
+		"kind": "pos",
+		"summary": "造成傷害的一部分回到自身氣血（不受吞刃受療懲罰）",
+		"numbers": "傷害×%.0f%% 回血" % (TUNREN_YINXUE_RATIO * 100.0),
+		"flavor": "刃口一熱，缺的那截從傷口補回來。",
+	},
+	"血債": {
+		"kind": "pos",
+		"summary": "攻擊後疊加短時攻勢；擊殺疊得更快",
+		"numbers": "命中+%d層／擊殺+%d層；每層攻+%d；上限%d；%d回" % [
+			TUNREN_XUEZHAI_HIT_STACKS, TUNREN_XUEZHAI_KILL_STACKS,
+			TUNREN_XUEZHAI_ATK_PER, TUNREN_XUEZHAI_CAP, TUNREN_XUEZHAI_TURNS,
+		],
+		"flavor": "欠下的血要一刀一刀討回來。",
+	},
+	"血償": {
+		"kind": "pos",
+		"summary": "施放防技後，部分傷害延到下次自己行動開始才結算",
+		"numbers": "受傷%d%%延遲；可致死" % int(TUNREN_XUECHANG_RATIO * 100.0),
+		"flavor": "這一刀先記帳。帳在你睜眼時才討。",
+	},
+	"血哺": {
+		"kind": "pos",
+		"summary": "目標傷得越重，這口藥越濃；不加心魔",
+		"numbers": "治療×(1+%.2f×已損％)，上限×%.2f" % [TUNREN_XUEBU_K, TUNREN_XUEBU_CAP],
+		"flavor": "缺肉之處，藥才肯往裏鑽。",
+	},
+	"血印": {
+		"kind": "pos",
+		"summary": "命中留下易傷血印",
+		"numbers": "易傷%d回" % TUNREN_XUEYIN_TURNS,
+		"flavor": "印在肉上，下一刀更好找。",
+	},
+	"泥濘": {
+		"kind": "neg",
+		"summary": "施放該異化技能後，自身腳步發沉",
+		"numbers": "速度−%d（%d回合）" % [HOUTU_NINING_SPEED, HOUTU_NINING_TURNS],
+		"flavor": "土黏住靴底。扛得住，也走不快。",
+	},
+	"崩拳": {
+		"kind": "pos",
+		"summary": "不加傷；打得更遠，前方有空位則踏前一步",
+		"numbers": "距離+%d；空位前移1格" % HOUTU_BENGQUAN_RANGE,
+		"flavor": "拳未到，人已壓進一寸。",
+	},
+	"磐減": {
+		"kind": "pos",
+		"summary": "挨打時把痛疊成固防，有上限",
+		"numbers": "受擊固防+1，上限%d，%d回" % [HOUTU_PANJIAN_CAP, HOUTU_PANJIAN_TURNS],
+		"flavor": "打在土上的力，沉進骨頭裏。",
+	},
+	"護層": {
+		"kind": "pos",
+		"summary": "施放後給自己一層薄土盾",
+		"numbers": "最大生命%d%%，%d回" % [int(HOUTU_HUCENG_RATIO * 100.0), HOUTU_HUCENG_TURNS],
+		"flavor": "先讓土替你挨一下。",
+	},
+	"掩目": {
+		"kind": "pos",
+		"summary": "這一擊揚起的土讓目標更好閃開——僅該次檢定",
+		"numbers": "該次閃避+%d%%" % int(HOUTU_YANMU_DODGE * 100.0),
+		"flavor": "土進了眼。你這一拳，他側得更快。",
+	},
+	"泥牆": {
+		"kind": "pos",
+		"summary": "給一名友軍糊上更薄的土盾",
+		"numbers": "目標最大生命%d%%，%d回" % [int(HOUTU_NIQIANG_RATIO * 100.0), HOUTU_NIQIANG_TURNS],
+		"flavor": "牆是濕的，擋得了一陣。",
+	},
+	"汞逆": {
+		"kind": "neg",
+		"summary": "異化技後，洗不淨的汞倒灌回自己心口",
+		"numbers": "自己心魔+%d" % KUGONG_NINI_DEMON,
+		"flavor": "藥洗過念，渣仍沉在施術者身上。",
+	},
+	"盈劑": {
+		"kind": "pos",
+		"summary": "治療可溢出上限，溢出轉為短暫護層",
+		"numbers": "溢額＝盾，%d回" % KUGONG_YINGJI_TURNS,
+		"flavor": "藥滿則溢，結成一層苦殼。",
+	},
+	"續汞": {
+		"kind": "pos",
+		"summary": "目標下次行動開始，再吃一口低效殘藥",
+		"numbers": "主療%d%%" % int(KUGONG_XUMO_RATIO * 100.0),
+		"flavor": "汞未退盡，下一息還在燒。",
+	},
+	"澄滴": {
+		"kind": "pos",
+		"summary": "治療時額外澄一點心魔",
+		"numbers": "目標心魔−%d" % KUGONG_CHENGDI_DEMON,
+		"flavor": "苦裏帶一滴清。",
+	},
+	"滯毒": {
+		"kind": "pos",
+		"summary": "命中留下薄毒",
+		"numbers": "毒+%d層" % KUGONG_ZHIDU_STACKS,
+		"flavor": "針過處，滯而不散。",
+	},
+	"洗念": {
+		"kind": "pos",
+		"summary": "輔技洗去目標少許心魔",
+		"numbers": "目標心魔−%d" % KUGONG_XINIAN_DEMON,
+		"flavor": "不是治傷，是把妄念按回去。",
+	},
+	"分劑": {
+		"kind": "pos",
+		"summary": "有機會把藥力分到同欄另一友，效力減半",
+		"numbers": "%d%%擴散，弱化複本" % int(KUGONG_FENJI_CHANCE * 100.0),
+		"flavor": "一劑掰開，兩人各吞半口。",
+	},
 }
 
 const TAG_LABELS := {
@@ -99,7 +276,7 @@ const TAG_SHORT := {
 
 ## 職業 → 天生道基池（均勻抽 1）
 const DAO_POOLS := {
-	Combatant.DAO_SWORD: [DAO_BASE_RUIJIN, DAO_BASE_LENGFENG],
+	Combatant.DAO_SWORD: [DAO_BASE_RUIJIN, DAO_BASE_LENGFENG, DAO_BASE_TUNREN],
 	Combatant.DAO_BODY: [DAO_BASE_HOUTU],
 	Combatant.DAO_ALCHEMY: [DAO_BASE_KUGONG],
 }
@@ -142,6 +319,50 @@ func _ready() -> void:
 		reset_new_game()
 
 
+## 編輯器／debug F5 用：跳過出征負傷，直接備妥改命圖鑑與資源。正式包無效。
+func debug_prepare_altar_slice() -> Dictionary:
+	if not OS.is_debug_build():
+		return {"ok": false, "msg": "僅 debug 可用。"}
+	var bases: PackedStringArray = PackedStringArray([
+		DAO_BASE_RUIJIN, DAO_BASE_TUNREN, DAO_BASE_HOUTU, DAO_BASE_KUGONG,
+	])
+	for b in bases:
+		if not unlocked_dao_bases.has(b):
+			unlocked_dao_bases.append(b)
+	spirit_stones = maxi(spirit_stones, 99)
+	while dao_seeds.size() < 8:
+		dao_seeds.append({"quality": "常", "from_base": "試玩"})
+	_debug_ensure_wounded_material("dbg_tunren", "試刃", Combatant.DAO_SWORD, DAO_BASE_TUNREN)
+	_debug_ensure_wounded_material("dbg_houtu", "試土", Combatant.DAO_BODY, DAO_BASE_HOUTU)
+	_debug_ensure_wounded_material("dbg_kugong", "試汞", Combatant.DAO_ALCHEMY, DAO_BASE_KUGONG)
+	return {
+		"ok": true,
+		"msg": "試玩捷徑：已解鎖銳金／吞刃／厚土／苦汞，並備妥靈石、道種與奪基材料。",
+	}
+
+
+func _debug_ensure_wounded_material(
+	p_id: String,
+	p_name: String,
+	dao: String,
+	base: String
+) -> void:
+	if roster_index(p_id) >= 0:
+		var existing: Dictionary = find_roster(p_id)
+		existing["severely_wounded"] = true
+		existing["hp"] = 0
+		roster[roster_index(p_id)] = existing
+		return
+	var e := _make_entry(
+		p_id, p_name, dao, 0, 0,
+		20, 4, 1, 0.15, 0.15, 1.6, 12, 20, base
+	)
+	e["severely_wounded"] = true
+	e["hp"] = 0
+	e["origin_line"] = "試玩材料。非正式名冊。"
+	roster.append(e)
+
+
 func reset_new_game() -> void:
 	spirit_stones = 40
 	dao_seeds = [{"quality": "常"}]
@@ -166,7 +387,7 @@ func reset_new_game() -> void:
 func _seed_roster() -> Array:
 	## 開局 stub：含可出戰三人＋一名重傷銳金劍修（奪基／藥廬測試）
 	var qing := _make_entry(
-		"ally_sword", "青煙", Combatant.DAO_SWORD, 1, 1,
+		"ally_sword", "青煙", Combatant.DAO_SWORD, 1, 0,
 		21, 5, 1, 0.22, 0.28, 1.85, 16, 18, DAO_BASE_RUIJIN
 	)
 	var wounded_rui := _make_entry(
@@ -191,7 +412,7 @@ func _seed_roster() -> Array:
 	)
 	moyuan["origin_line"] = "體修棄子。少言。"
 	var kukui := _make_entry(
-		"ally_alchemy", "苦葵", Combatant.DAO_ALCHEMY, 0, 1,
+		"ally_alchemy", "苦葵", Combatant.DAO_ALCHEMY, 0, 0,
 		22, 4, 1, 0.12, 0.12, 1.5, 12, 10, DAO_BASE_KUGONG
 	)
 	kukui["origin_line"] = "藥修流浪至此。"
@@ -205,7 +426,12 @@ func _seed_roster() -> Array:
 		28, 4, 2, 0.06, 0.08, 1.55, 9, 5, DAO_BASE_HOUTU
 	)
 	liebei["origin_line"] = "斷碑旁收留的寄居者。"
-	return [qing, moyuan, kukui, shuangqi, liebei, wounded_rui]
+	var tun := _make_entry(
+		"ally_sword_c", "吞鋒", Combatant.DAO_SWORD, 0, 2,
+		20, 4, 1, 0.2, 0.24, 1.8, 14, 12, DAO_BASE_TUNREN
+	)
+	tun["origin_line"] = "劍修棄徒。刃口常帶自己人的味道。"
+	return [qing, moyuan, kukui, shuangqi, liebei, wounded_rui, tun]
 
 
 func dao_pool_for_path(dao_path: String) -> Array:
@@ -220,20 +446,40 @@ func roll_innate_dao_base(dao_path: String) -> String:
 
 
 func has_gaiming_table(dao_base: String) -> bool:
-	## P2 僅銳金有異化表；其餘圖鑑先解鎖、改命日後開
-	return dao_base == DAO_BASE_RUIJIN
+	return (
+		dao_base == DAO_BASE_RUIJIN
+		or dao_base == DAO_BASE_TUNREN
+		or dao_base == DAO_BASE_HOUTU
+		or dao_base == DAO_BASE_KUGONG
+	)
 
 
 func gaiming_negative(dao_base: String) -> String:
-	if dao_base == DAO_BASE_RUIJIN:
-		return RUIJIN_NEGATIVE
-	return ""
+	match dao_base:
+		DAO_BASE_RUIJIN:
+			return RUIJIN_NEGATIVE
+		DAO_BASE_TUNREN:
+			return TUNREN_NEGATIVE
+		DAO_BASE_HOUTU:
+			return HOUTU_NEGATIVE
+		DAO_BASE_KUGONG:
+			return KUGONG_NEGATIVE
+		_:
+			return ""
 
 
 func gaiming_positives(dao_base: String, tag_key: String) -> Array:
-	if dao_base == DAO_BASE_RUIJIN:
-		return RUIJIN_POSITIVES.get(tag_key, []) as Array
-	return []
+	match dao_base:
+		DAO_BASE_RUIJIN:
+			return RUIJIN_POSITIVES.get(tag_key, []) as Array
+		DAO_BASE_TUNREN:
+			return TUNREN_POSITIVES.get(tag_key, []) as Array
+		DAO_BASE_HOUTU:
+			return HOUTU_POSITIVES.get(tag_key, []) as Array
+		DAO_BASE_KUGONG:
+			return KUGONG_POSITIVES.get(tag_key, []) as Array
+		_:
+			return []
 
 
 ## 天生體質微調（DUOJI §2.2）；成長偏置未做升級前不生效。
@@ -248,12 +494,17 @@ func apply_innate_passive(entry: Dictionary) -> Dictionary:
 			entry["crit_chance"] = clampf(float(entry.get("crit_chance", 0.1)) + 0.03, 0.0, 0.95)
 			entry["max_hp"] = maxi(1, int(entry.get("max_hp", 1)) - 1)
 			entry["hp"] = mini(int(entry.get("hp", entry["max_hp"])), int(entry["max_hp"]))
+		DAO_BASE_TUNREN:
+			entry["attack_power"] = int(entry.get("attack_power", 1)) + 1
+			entry["heal_taken_mult"] = TUNREN_HEAL_TAKEN_MULT
 		DAO_BASE_HOUTU:
 			entry["max_hp"] = int(entry.get("max_hp", 1)) + 2
 			entry["hp"] = int(entry["max_hp"])
 			entry["speed"] = maxi(1, int(entry.get("speed", 10)) - 1)
 		DAO_BASE_KUGONG:
 			entry["heart_demon"] = maxi(0, int(entry.get("heart_demon", 0)) - 2)
+			entry["max_hp"] = maxi(1, int(entry.get("max_hp", 1)) - 1)
+			entry["hp"] = mini(int(entry.get("hp", entry["max_hp"])), int(entry["max_hp"]))
 	return entry
 
 
@@ -264,10 +515,12 @@ func innate_passive_deltas(base: String) -> Dictionary:
 			return {"attack_power": 1, "max_hp": -2}
 		DAO_BASE_LENGFENG:
 			return {"crit_chance": 0.03, "max_hp": -1}
+		DAO_BASE_TUNREN:
+			return {"attack_power": 1, "heal_taken_mult": TUNREN_HEAL_TAKEN_MULT}
 		DAO_BASE_HOUTU:
 			return {"max_hp": 2, "speed": -1}
 		DAO_BASE_KUGONG:
-			return {"heart_demon": -2}
+			return {"heart_demon": -2, "max_hp": -1}
 		_:
 			return {}
 
@@ -298,6 +551,13 @@ func innate_passive_info(base: String) -> Dictionary:
 				"numbers": "會心+3% · 最大生命−1",
 				"growth": "成長偏置：會心略↑ · 生命略↓（升級表未開）",
 			}
+		DAO_BASE_TUNREN:
+			return {
+				"title": "吞刃·噬血",
+				"summary": "刀認血路；受療差，靠飲血續命。",
+				"numbers": "攻擊+1 · 戰鬥內受療×%.2f" % TUNREN_HEAL_TAKEN_MULT,
+				"growth": "成長偏置：攻略↑ · 受療略↓（升級表未開）",
+			}
 		DAO_BASE_HOUTU:
 			return {
 				"title": "厚土·沉根",
@@ -309,8 +569,8 @@ func innate_passive_info(base: String) -> Dictionary:
 			return {
 				"title": "苦汞·清心",
 				"summary": "藥氣洗念，心魔略減。",
-				"numbers": "心魔−2（生成時）",
-				"growth": "成長偏置：心魔抗性略穩（升級表未開）",
+				"numbers": "心魔−2（生成時） · 最大生命−1",
+				"growth": "成長偏置：心魔抗性略穩 · 生命略↓（升級表未開）",
 			}
 		_:
 			return {
@@ -357,6 +617,7 @@ func _make_entry(
 		"crit_chance": crit,
 		"crit_multiplier": crit_m,
 		"speed": speed,
+		"heal_taken_mult": 1.0,
 		"severely_wounded": false,
 		"possessed_return": false,
 		"skill_alterations": {}, ## skill_id -> {dao_base, negative, positive, source_name, source_id}
@@ -1400,13 +1661,24 @@ func preview_skill_gaiming_diff(
 			var pi := affix_info(str(p))
 			after_lines.append("  · %s：%s" % [str(p), str(pi.get("numbers", ""))])
 			positive_entries.append({"name": str(p), "chance": chance})
-			if not sk.is_heal() and not sk.is_buff() and str(p) == "凝練":
-				var base_m: float = sk.power_multiplier + GAIMING_EFFICACY_BONUS
-				after_lines.append(
-					"    倍率 ×%.2f → ×%.2f（含道基＋凝練）" % [
-						sk.power_multiplier, base_m + NINGLIAN_EFFICACY_BONUS,
-					]
-				)
+			if str(p) == "凝練":
+				if sk.is_heal():
+					var heal0: int = maxi(
+						1, int(round(float(sk.heal_amount) * (1.0 + GAIMING_EFFICACY_BONUS)))
+					)
+					after_lines.append(
+						"    治療 %d → 約 %d（含道基＋凝練）" % [
+							sk.heal_amount,
+							maxi(1, int(round(float(heal0) * (1.0 + NINGLIAN_EFFICACY_BONUS)))),
+						]
+					)
+				elif not sk.is_buff():
+					var base_m: float = sk.power_multiplier + GAIMING_EFFICACY_BONUS
+					after_lines.append(
+						"    倍率 ×%.2f → ×%.2f（含道基＋凝練）" % [
+							sk.power_multiplier, base_m + NINGLIAN_EFFICACY_BONUS,
+						]
+					)
 	after_lines.append("費用：靈石 %d＋道種 %d（不可撤銷）" % [stone_cost, seed_cost])
 	return {
 		"ok": true,
@@ -1430,7 +1702,7 @@ func ruijin_positives_for_tag(tag_key: String) -> Array:
 
 
 func default_gaiming_dao_base() -> String:
-	## P2 UI：優先銳金（唯一有異化表）；否則取第一個已解鎖且有表者
+	## 優先銳金；否則取第一個已解鎖且有表者
 	if is_dao_unlocked(DAO_BASE_RUIJIN) and has_gaiming_table(DAO_BASE_RUIJIN):
 		return DAO_BASE_RUIJIN
 	for b in unlocked_dao_bases:

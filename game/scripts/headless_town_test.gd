@@ -17,6 +17,11 @@ func _run_all() -> void:
 	failed += _expect("gaiming_support_blocked", _test_gaiming_support_empty())
 	failed += _expect("gaiming_attack_ok", _test_gaiming_attack())
 	failed += _expect("gaiming_stub_base_blocked", _test_gaiming_stub_no_table())
+	failed += _expect("dao_tables_tunren_houtu_kugong", _test_dao_tables_three())
+	failed += _expect("innate_tunren_kugong", _test_innate_tunren_kugong())
+	failed += _expect("gaiming_empty_pools_blocked", _test_gaiming_empty_pools())
+	failed += _expect("gaiming_houtu_defense_ok", _test_gaiming_houtu_defense())
+	failed += _expect("debug_altar_slice", _test_debug_altar_slice())
 	failed += _expect("recruit_and_rumor", _test_recruit())
 	failed += _expect("inbound_classify", _test_inbound())
 	failed += _expect("inbound_cleared_possession_not_cave", _test_inbound_cleared_possession())
@@ -229,6 +234,101 @@ func _test_gaiming_stub_no_table() -> bool:
 	var id := str(gs.roster[0]["id"])
 	var r: Dictionary = gs.try_gaiming(id, "smoke_pierce", "attack", gs.DAO_BASE_LENGFENG)
 	return not bool(r.get("ok", true))
+
+
+func _test_dao_tables_three() -> bool:
+	var gs: Node = _gs()
+	if not gs.has_gaiming_table(gs.DAO_BASE_TUNREN):
+		return false
+	if not gs.has_gaiming_table(gs.DAO_BASE_HOUTU):
+		return false
+	if not gs.has_gaiming_table(gs.DAO_BASE_KUGONG):
+		return false
+	if gs.has_gaiming_table(gs.DAO_BASE_LENGFENG):
+		return false
+	var tpos: Array = gs.gaiming_positives(gs.DAO_BASE_TUNREN, "attack")
+	var hpos: Array = gs.gaiming_positives(gs.DAO_BASE_HOUTU, "defense")
+	var kpos: Array = gs.gaiming_positives(gs.DAO_BASE_KUGONG, "heal")
+	return (
+		str(gs.gaiming_negative(gs.DAO_BASE_TUNREN)) == "噬心"
+		and "飲血" in tpos
+		and str(gs.gaiming_negative(gs.DAO_BASE_HOUTU)) == "泥濘"
+		and "護層" in hpos
+		and str(gs.gaiming_negative(gs.DAO_BASE_KUGONG)) == "汞逆"
+		and "盈劑" in kpos
+	)
+
+
+func _test_innate_tunren_kugong() -> bool:
+	var gs: Node = _gs()
+	gs.reset_new_game()
+	var tun: Dictionary = gs.find_roster("ally_sword_c")
+	var kukui: Dictionary = gs.find_roster("ally_alchemy")
+	return (
+		str(tun.get("innate_dao_base", "")) == gs.DAO_BASE_TUNREN
+		and int(tun.get("attack_power", 0)) == 5
+		and is_equal_approx(float(tun.get("heal_taken_mult", 1.0)), gs.TUNREN_HEAL_TAKEN_MULT)
+		and int(kukui.get("max_hp", 0)) == 21
+		and int(kukui.get("heart_demon", -1)) == 8
+	)
+
+
+func _test_gaiming_empty_pools() -> bool:
+	var gs: Node = _gs()
+	gs.reset_new_game()
+	gs.unlocked_dao_bases = [gs.DAO_BASE_TUNREN, gs.DAO_BASE_HOUTU, gs.DAO_BASE_KUGONG]
+	gs.spirit_stones = 100
+	gs.dao_seeds = [{"quality": "常"}, {"quality": "常"}, {"quality": "常"}]
+	var r1: Dictionary = gs.try_gaiming("ally_sword", "sword_focus", "support", gs.DAO_BASE_TUNREN)
+	var r2: Dictionary = gs.try_gaiming("ally_alchemy", "life_dregs", "heal", gs.DAO_BASE_HOUTU)
+	var r3: Dictionary = gs.try_gaiming("ally_sword", "smoke_pierce", "attack", gs.DAO_BASE_KUGONG)
+	return (
+		not bool(r1.get("ok", true))
+		and not bool(r2.get("ok", true))
+		and not bool(r3.get("ok", true))
+	)
+
+
+func _test_gaiming_houtu_defense() -> bool:
+	var gs: Node = _gs()
+	gs.reset_new_game()
+	gs.unlocked_dao_bases = [gs.DAO_BASE_HOUTU]
+	gs.spirit_stones = 100
+	gs.dao_seeds = [{"quality": "常"}]
+	var r: Dictionary = gs.try_gaiming("ally_body", "bone_guard", "defense", gs.DAO_BASE_HOUTU, 0)
+	if not bool(r.get("ok", false)):
+		return false
+	var e: Dictionary = gs.find_roster("ally_body")
+	var alt: Dictionary = (e.get("skill_alterations", {}) as Dictionary).get("bone_guard", {}) as Dictionary
+	var pos := str(alt.get("positive", ""))
+	return str(alt.get("negative", "")) == "泥濘" and pos in ["磐減", "護層", "凝練"]
+
+
+func _test_debug_altar_slice() -> bool:
+	var gs: Node = _gs()
+	gs.reset_new_game()
+	var r: Dictionary = gs.debug_prepare_altar_slice()
+	if not bool(r.get("ok", false)):
+		return false
+	if not (
+		gs.is_dao_unlocked(gs.DAO_BASE_RUIJIN)
+		and gs.is_dao_unlocked(gs.DAO_BASE_TUNREN)
+		and gs.is_dao_unlocked(gs.DAO_BASE_HOUTU)
+		and gs.is_dao_unlocked(gs.DAO_BASE_KUGONG)
+	):
+		return false
+	if gs.spirit_stones < 99 or gs.dao_seeds.size() < 8:
+		return false
+	var tun: Dictionary = gs.find_roster("dbg_tunren")
+	var hou: Dictionary = gs.find_roster("dbg_houtu")
+	var ku: Dictionary = gs.find_roster("dbg_kugong")
+	var g: Dictionary = gs.try_gaiming("ally_sword_c", "smoke_pierce", "attack", gs.DAO_BASE_TUNREN, 0)
+	return (
+		bool(tun.get("severely_wounded", false))
+		and bool(hou.get("severely_wounded", false))
+		and bool(ku.get("severely_wounded", false))
+		and bool(g.get("ok", false))
+	)
 
 
 func _test_recruit() -> bool:

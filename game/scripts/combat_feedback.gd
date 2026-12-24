@@ -8,7 +8,7 @@ const MAX_ROLL := 0.035
 const SHAKE_STRENGTH := 0.72
 const CRIT_HIT_STOP_SEC := 0.018
 const CRIT_HIT_STOP_SCALE := 0.12
-const LUNGE_DIST := 14.0
+const LUNGE_DIST := 34.0
 const HIT_KNOCK := 10.0
 const DODGE_SHIFT := 12.0
 ## 受擊演出時長（須 ≥ unit_view.play_hit_react）
@@ -168,8 +168,11 @@ func play_skill_result(attacker_cell: Control, target_cell: Control, result: Dic
 		if dir.length_squared() < 0.01:
 			dir = Vector2.RIGHT if attacker_cell.global_position.x < aim.global_position.x else Vector2.LEFT
 
-	## 攻擊出手拉出
-	if attacker_cell != null and attacker_cell.has_method("play_lunge") and (any_hit_dmg or dodged):
+	## 攻擊：閃出前移＋攻擊幀＋殘影，再命中，再閃回
+	var struck: bool = attacker_cell != null and (any_hit_dmg or dodged)
+	if struck and attacker_cell.has_method("play_strike_out"):
+		await attacker_cell.play_strike_out(dir * LUNGE_DIST)
+	elif struck and attacker_cell.has_method("play_lunge"):
 		attacker_cell.call("play_lunge", dir * LUNGE_DIST)
 
 	if dodged:
@@ -177,6 +180,10 @@ func play_skill_result(attacker_cell: Control, target_cell: Control, result: Dic
 		if target_cell != null and target_cell.has_method("play_dodge"):
 			target_cell.call("play_dodge", dir)
 		await get_tree().create_timer(0.18, true, false, true).timeout
+		if struck and attacker_cell != null and attacker_cell.has_method("play_strike_back"):
+			await attacker_cell.play_strike_back()
+		elif attacker_cell != null and attacker_cell.has_method("reset_fx_pose"):
+			attacker_cell.call("reset_fx_pose")
 		## 閃避不硬 reset 受擊格，避免掐掉閃避 tween
 		return
 
@@ -203,9 +210,13 @@ func play_skill_result(attacker_cell: Control, target_cell: Control, result: Dic
 						and cell.has_method("play_death_pop"):
 					cell.call("play_death_pop")
 			await get_tree().create_timer(DEATH_POP_SEC, true, false, true).timeout
-		## 不呼叫 reset_fx_pose：避免把未完成／已完成的受擊瞬間「彈回」看起來像沒播
+		if struck and attacker_cell != null and attacker_cell.has_method("play_strike_back"):
+			await attacker_cell.play_strike_back()
+		## 不呼叫 reset_fx_pose 於受擊格：避免把未完成的受擊瞬間「彈回」看起來像沒播
 		return
 
+	if struck and attacker_cell != null and attacker_cell.has_method("play_strike_back"):
+		await attacker_cell.play_strike_back()
 	await get_tree().create_timer(0.08, true, false, true).timeout
 
 
@@ -217,9 +228,13 @@ func _play_support(caster_cell: Control, target_cell: Control, result: Dictionar
 	var same_cell: bool = recv != null and recv == caster_cell
 	if same_cell:
 		## 自療／調息／自助：只播受術柔脈，不疊攻擊感
+		if recv != null and recv.has_method("show_idle_pose"):
+			recv.call("show_idle_pose")
 		if recv != null and recv.has_method("play_receive_support"):
 			recv.call("play_receive_support", is_heal)
 	else:
+		if caster_cell != null and caster_cell.has_method("show_idle_pose"):
+			caster_cell.call("show_idle_pose")
 		if caster_cell != null and caster_cell.has_method("play_cast_support"):
 			caster_cell.call("play_cast_support")
 		if recv != null and recv.has_method("play_receive_support"):

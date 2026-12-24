@@ -108,8 +108,9 @@
 ## 3. 治療
 
 ```text
-回復量 = 技能 heal_amount（可被之後詞條修正）
+回復量 = 技能 heal_amount（可被詞條／受療乘區修正）
 目標 HP = min(max_hp, HP + 回復量)
+吞刃體質：戰鬥內回復量 × TUNREN_HEAL_TAKEN_MULT（城內藥廬除外）
 ```
 
 | 附加 | 預設 |
@@ -134,6 +135,10 @@
 | `countershock` | 反震 | 1 層 | 下次受擊反彈攻擊×0.4 |
 | `windup` | 蓄力 | 標記 | 下回合釋放強技 |
 | `exhaust` | 脫力 | 1 回合 | 該動跳過 |
+| `mud` | 泥濘 | 2 回合、速−1 | 厚土改命負面 |
+| `panjian` | 磐減 | 4 回合 | 受擊疊固防，上限 3 |
+| `xuezhai` | 血債 | 2 回合、可疊 | 每層攻+1，上限 3 |
+| `xuechang` | 血償 | 至下次行動開始 | 受傷 40% 延遲入債務 |
 
 毒結算（預設）：
 
@@ -179,10 +184,55 @@
 | 項 | 常數 | 值 |
 |----|------|-----|
 | 任意道基改命效能 | `GAIMING_EFFICACY_BONUS` | +0.08（攻擊倍率；治療量 ×1.08） |
-| 凝練 | `NINGLIAN_EFFICACY_BONUS` | +0.15 倍率 |
+| 凝練 | `NINGLIAN_EFFICACY_BONUS` | +0.15 倍率（傷／療；增益技不另加） |
 | 自損 | `RUIJIN_SELF_HP_COST` | 自傷 2 HP／次 |
 | 軍勢施放 | `JUNSHI_CAST_CHANCE` | 20% |
 | 軍勢擊殺加成 | `JUNSHI_KILL_BONUS` | +30%（合計 50%） |
+
+### 吞刃詞條
+
+| 項 | 常數 | 值 |
+|----|------|-----|
+| 天生攻 | （面板） | 攻擊+1 |
+| 戰鬥內受療 | `TUNREN_HEAL_TAKEN_MULT` | ×0.85；城內藥廬不乘；飲血不乘 |
+| 噬心 | `TUNREN_SHIXIN_DEMON` | 異化技命中敵後，隨機其他存活隊友心魔+1 |
+| 飲血 | `TUNREN_YINXUE_RATIO` | 實際造成傷害 ×0.20 回自身 HP |
+| 血債 | `TUNREN_XUEZHAI_*` | 命中+1 層／擊殺再+2；每層攻+1；上限 3；持續 2 回（再疊刷新） |
+| 血償 | `TUNREN_XUECHANG_RATIO` | 防技後：受傷 40% 入債務；下次該角行動開始結算（可致死） |
+| 血哺 | `TUNREN_XUEBU_K`／`_CAP` | 治療 ×(1＋0.50×已損HP％)，倍率上限 1.50 |
+| 血印 | （易傷） | 共用 `vulnerable` 2 回 |
+
+### 厚土詞條
+
+| 項 | 常數 | 值 |
+|----|------|-----|
+| 泥濘 | `HOUTU_NINING_SPEED`／`_TURNS` | 異化技後自己速−1，2 回（下回合速度序起算） |
+| 崩拳 | `HOUTU_BENGQUAN_RANGE` | 最遠距離+1；前方空位則前移 1 格（不加心魔） |
+| 磐減 | `HOUTU_PANJIAN_CAP`／`_TURNS` | 受擊固防+1，上限 3，持續 4 回 |
+| 護層 | `HOUTU_HUCENG_RATIO`／`_TURNS` | 自我盾＝最大生命 10%，2 回 |
+| 掩目 | `HOUTU_YANMU_DODGE` | 僅該次命中檢定，目標閃避+15% |
+| 泥牆 | `HOUTU_NIQIANG_RATIO`／`_TURNS` | 友軍盾＝目標最大生命 6%，2 回 |
+
+### 苦汞詞條
+
+| 項 | 常數 | 值 |
+|----|------|-----|
+| 天生 | （面板） | 生成心魔 max(0, 原−2)；最大生命−1 |
+| 汞逆 | `KUGONG_NINI_DEMON` | 異化技後自己心魔+1 |
+| 盈劑 | `KUGONG_YINGJI_TURNS` | 治療溢出轉盾，2 回 |
+| 續汞 | `KUGONG_XUMO_RATIO` | 目標下次行動開始再回主療 45% |
+| 澄滴 | `KUGONG_CHENGDI_DEMON` | 治療時目標心魔額外−3 |
+| 滯毒 | `KUGONG_ZHIDU_STACKS` | 命中毒+1 層 |
+| 洗念 | `KUGONG_XINIAN_DEMON` | 目標心魔−2 |
+| 分劑 | `KUGONG_FENJI_CHANCE` | 50% 同欄另一友獲弱化複本（治療量或心魔減半，至少 1） |
+
+治療實際回復（戰鬥內）：
+
+```text
+量 = floor(技能治療 × 目標 heal_taken_mult)（至少 1，若原量>0）
+飲血：直接 heal(bypass 受療)
+盾：先扣 ward 減傷，再扣 shield_hp，再結算血償／HP
+```
 
 ---
 
@@ -438,3 +488,4 @@
 | 2026-12-10 | 自願：接受心魔固定−3；B1 溢價雙段；問詢三欄可讀；名冊永久／同趟不回歸 |
 | 2026-12-10 | 自願觸發改 AND：自身≤40% 且 隊均≤50%（僅自己殘血不觸發） |
 | 2026-12-11 | 出征 4 人：三關敵約 +12–15%；劍會心 1.85、問心斬 1.25、集氣 +28%、心魔傷 +22% |
+| 2026-12-23 | 噬心 `TUNREN_SHIXIN_DEMON`、汞逆 `KUGONG_NINI_DEMON` 各 +2→+1（趟內心魔跨關累積） |

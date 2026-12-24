@@ -62,6 +62,25 @@ enum RowRule {
 @export var apply_poison_stacks: int = 0
 @export var apply_break_turns: int = 0
 @export var apply_countershock_stacks: int = 0
+## 改命詞條（由 roster 異化寫入；結算讀取）
+@export var alter_negative: String = ""
+@export var alter_positive: String = ""
+@export var lifesteal_ratio: float = 0.0
+@export var xuebu_enabled: bool = false
+@export var overflow_to_shield: bool = false
+@export var delayed_heal_ratio: float = 0.0
+@export var extra_heal_heart_demon: int = 0
+@export var yanmu_dodge: float = 0.0
+@export var bengquan_step: bool = false
+@export var panjian_on_cast: bool = false
+@export var self_shield_ratio: float = 0.0
+@export var self_shield_turns: int = 0
+@export var ally_shield_ratio: float = 0.0
+@export var ally_shield_turns: int = 0
+@export var xuechang_on_cast: bool = false
+@export var xuezhai_on_hit: bool = false
+@export var xinian_demon: int = 0
+@export var fenji_enabled: bool = false
 ## 使用時先蓄力，下回合才結算。
 @export var requires_windup: bool = false
 ## 結算後施加脫力（跳過下一次行動）。
@@ -338,6 +357,10 @@ func collect_extra_effects() -> Array:
 			"suffix": "×%d" % apply_countershock_stacks,
 			"hover": true,
 		})
+	if alter_negative != "":
+		out.append({"key": alter_negative, "word": alter_negative, "suffix": "", "hover": true})
+	if alter_positive != "":
+		out.append({"key": alter_positive, "word": alter_positive, "suffix": "", "hover": true})
 	if requires_windup:
 		out.append({"key": "蓄力", "word": "需蓄力", "suffix": "1回", "hover": true})
 	if exhaust_after:

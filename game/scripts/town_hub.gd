@@ -144,6 +144,14 @@ func _build_chrome() -> void:
 	InkUI.apply_label_font(_meta, 14, false, InkUI.SECONDARY)
 	header.add_child(_meta)
 
+	if OS.is_debug_build():
+		var dbg := Button.new()
+		dbg.text = "試玩捷徑"
+		dbg.tooltip_text = "跳過出征負傷：解鎖改命圖鑑，備妥靈石／道種／奪基材料。僅編輯器 debug。"
+		InkUI.apply_label_font(dbg, 12, false, InkUI.MUTED)
+		dbg.pressed.connect(_on_debug_altar_slice_pressed)
+		header.add_child(dbg)
+
 	var blurb := Label.new()
 	blurb.text = "先安頓傷魔 → 再上祭道壇奪基／改命 → 編隊啟程。此處不是逛商店。"
 	InkUI.apply_label_font(blurb, 12, false, InkUI.MUTED)
@@ -1476,6 +1484,13 @@ func _refresh_meta() -> void:
 	_meta.tooltip_text = GameSession.rumor_tier_tooltip()
 
 
+func _on_debug_altar_slice_pressed() -> void:
+	var r: Dictionary = GameSession.debug_prepare_altar_slice()
+	_refresh_meta()
+	_refresh_aftermath_badges()
+	_show_return_banner(str(r.get("msg", "")))
+
+
 func _show_return_banner(msg: String) -> void:
 	_refresh_meta()
 	if msg.strip_edges() == "":
@@ -1644,10 +1659,11 @@ func _set_detail_message(text: String) -> void:
 
 
 func _sync_list_width() -> void:
-	if _list == null or _list_scroll == null:
+	## 列寬交給容器撐滿可視區。禁止把「已撐開的寬」寫回最小寬：
+	## 改命每次點角色都會重填列表，否則左欄最小寬會一格格變大，把中欄／護道錄向右擠。
+	if _list == null:
 		return
-	var w: float = maxf(_list_scroll.size.x - 8.0, 140.0)
-	_list.custom_minimum_size = Vector2(w, 0)
+	_list.custom_minimum_size = Vector2(0, 0)
 
 
 func _fill_roster_list(entries: Array) -> void:

@@ -40,6 +40,18 @@ var _fx_home_valid: bool = false
 @onready var demon_bg: ColorRect = $VBox/DemonBarHost/DemonBg
 @onready var demon_fill: ColorRect = $VBox/DemonBarHost/DemonFill
 var silhouette: SilhouetteDraw = null
+var portrait: TextureRect = null
+var slot_shadow: SlotShadow = null
+var _portrait_attacking: bool = false
+var _afterimages: Array[Control] = []
+
+const QINGYAN_IDLE_PATH := "res://assets/art/battle/temp/qingyan_idle_cutout.png"
+const QINGYAN_ATTACK_PATH := "res://assets/art/battle/temp/qingyan_attack_cutout.png"
+const QINGYAN_SHADER_PATH := "res://assets/art/battle/temp/qingyan_portrait.gdshader"
+const STRIKE_OUT_SEC := 0.11
+const STRIKE_BACK_SEC := 0.13
+const HUD_Z := 48
+const FLOAT_Z := 64
 
 
 ## 程式佔位全身剪影：冷青灰、腳底對齊、袍擺收在格內
@@ -78,8 +90,7 @@ class SilhouetteDraw extends Control:
 			return
 		var cx: float = w * 0.5
 		var foot_y: float = h - 1.0
-		var body_h: float = minf(h * 0.98, 140.0)
-		body_h = maxf(body_h, h * 0.92)
+		var body_h: float = h * 0.98
 		var dir: float = 1.0 if face_right else -1.0
 		var robe_w: float = minf(w * 0.46, body_h * 0.38)
 		var head_r: float = body_h * 0.11
@@ -125,17 +136,85 @@ class SilhouetteDraw extends Control:
 		return pts
 
 
+## 無框佔位：只在腳下畫一灘墨影
+class SlotShadow extends Control:
+	var occupied: bool = false
+	var ally: bool = true
+	var emphasis: float = 0.0
+
+	func _ready() -> void:
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		resized.connect(queue_redraw)
+
+	func configure(is_occupied: bool, is_ally: bool, emphasis_v: float) -> void:
+		occupied = is_occupied
+		ally = is_ally
+		emphasis = emphasis_v
+		queue_redraw()
+
+	func _draw() -> void:
+		if size.x < 8.0 or size.y < 8.0:
+			return
+		var c := Vector2(size.x * 0.5, size.y * 0.91)
+		var rx: float = size.x * (0.34 if occupied else 0.23)
+		var ry: float = size.y * (0.058 if occupied else 0.042)
+		var a: float = (0.22 if occupied else 0.10) + emphasis * 0.12
+		var col := Color(0.20, 0.22, 0.24, a) if ally else Color(0.30, 0.22, 0.20, a)
+		var pts := PackedVector2Array()
+		for i in range(18):
+			var ang: float = TAU * float(i) / 18.0
+			pts.append(c + Vector2(cos(ang) * rx, sin(ang) * ry))
+		draw_colored_polygon(pts, col)
+
+
 func _ready() -> void:
 	gui_input.connect(_on_gui_input)
 	mouse_entered.connect(_on_mouse_entered)
 	mouse_exited.connect(_on_mouse_exited)
+	clip_contents = false
+	_ensure_slot_shadow()
 	_ensure_silhouette()
+	_ensure_portrait()
+	_raise_hud_above_units()
 	if hp_bar_host:
 		hp_bar_host.resized.connect(_on_hp_bar_resized)
 	if figure_host:
+		figure_host.clip_contents = false
 		figure_host.resized.connect(_on_figure_host_resized)
+	if figure:
+		figure.clip_contents = false
 	_sync_figure_rect()
 	refresh()
+
+
+func _ensure_slot_shadow() -> void:
+	var old: Node = get_node_or_null("SlotShadow")
+	if old is SlotShadow:
+		slot_shadow = old as SlotShadow
+		return
+	var shadow := SlotShadow.new()
+	shadow.name = "SlotShadow"
+	shadow.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	shadow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(shadow)
+	move_child(shadow, 0)
+	slot_shadow = shadow
+
+
+func _raise_hud_node(node: CanvasItem) -> void:
+	if node == null:
+		return
+	node.z_as_relative = false
+	node.z_index = HUD_Z
+
+
+func _raise_hud_above_units() -> void:
+	## 前排立繪可超出格；血／心魔必須壓在下排角色之上
+	_raise_hud_node(hp_bar_host)
+	_raise_hud_node(demon_bar_host)
+	_raise_hud_node(icon_label)
+	_raise_hud_node(status_row)
+	_raise_hud_node(intent_label)
 
 
 func _ensure_silhouette() -> void:
@@ -143,18 +222,118 @@ func _ensure_silhouette() -> void:
 		figure = get_node_or_null("VBox/FigureHost/Figure") as Control
 	if figure == null:
 		return
-	var old: Node = figure.get_node_or_null("Silhouette")
-	if old is SilhouetteDraw:
-		silhouette = old as SilhouetteDraw
+	## 場景佔位 Control 也叫 Silhouette；必須立刻拿掉，否則會再長出第二個剪影蓋住立繪
+	var found: SilhouetteDraw = null
+	var extras: Array[Node] = []
+	for child in figure.get_children():
+		if child is SilhouetteDraw:
+			if found == null:
+				found = child as SilhouetteDraw
+			else:
+				extras.append(child)
+		elif str(child.name) == "Silhouette":
+			extras.append(child)
+	for extra in extras:
+		figure.remove_child(extra)
+		extra.free()
+	if found != null:
+		silhouette = found
+		silhouette.name = "SilhouetteDraw"
 		return
 	var drawn := SilhouetteDraw.new()
-	drawn.name = "Silhouette"
+	drawn.name = "SilhouetteDraw"
 	drawn.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	drawn.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	figure.add_child(drawn)
-	if old != null:
-		old.queue_free()
 	silhouette = drawn
+
+
+func _hide_silhouettes() -> void:
+	if silhouette:
+		silhouette.visible = false
+	if figure == null:
+		return
+	for child in figure.get_children():
+		if child is SilhouetteDraw:
+			(child as CanvasItem).visible = false
+
+
+func _ensure_portrait() -> void:
+	if figure == null:
+		figure = get_node_or_null("VBox/FigureHost/Figure") as Control
+	if figure == null:
+		return
+	var old: Node = figure.get_node_or_null("Portrait")
+	if old is TextureRect:
+		portrait = old as TextureRect
+		_apply_portrait_material(portrait)
+		return
+	var tex := TextureRect.new()
+	tex.name = "Portrait"
+	tex.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	tex.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tex.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	tex.stretch_mode = TextureRect.STRETCH_SCALE
+	tex.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	tex.clip_contents = false
+	tex.visible = false
+	_apply_portrait_material(tex)
+	figure.add_child(tex)
+	portrait = tex
+
+
+func _apply_portrait_material(tex: TextureRect) -> void:
+	if tex == null or not ResourceLoader.exists(QINGYAN_SHADER_PATH):
+		return
+	var shader := load(QINGYAN_SHADER_PATH) as Shader
+	if shader == null:
+		return
+	var mat := ShaderMaterial.new()
+	mat.shader = shader
+	tex.material = mat
+
+
+func _uses_qingyan_portrait() -> bool:
+	return combatant != null and combatant.is_ally() and combatant.display_name == "青煙"
+
+
+func _load_qingyan_texture(attacking: bool) -> Texture2D:
+	var path: String = QINGYAN_ATTACK_PATH if attacking else QINGYAN_IDLE_PATH
+	if not ResourceLoader.exists(path):
+		return null
+	return load(path) as Texture2D
+
+
+func _apply_portrait_pose(attacking: bool) -> void:
+	_ensure_portrait()
+	if portrait == null:
+		return
+	var tex: Texture2D = _load_qingyan_texture(attacking)
+	if tex == null:
+		portrait.visible = false
+		return
+	portrait.texture = tex
+	## 源圖已朝右；我方保持朝右，劍指向敵半場
+	portrait.flip_h = false
+	portrait.visible = true
+	portrait.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	_hide_silhouettes()
+	_portrait_attacking = attacking
+	_sync_figure_rect()
+
+
+func show_idle_pose() -> void:
+	if _uses_qingyan_portrait():
+		_apply_portrait_pose(false)
+	else:
+		_portrait_attacking = false
+
+
+func show_attack_pose() -> void:
+	if _uses_qingyan_portrait():
+		_apply_portrait_pose(true)
+	else:
+		_portrait_attacking = false
 
 
 func _on_figure_host_resized() -> void:
@@ -173,6 +352,27 @@ func _sync_figure_rect() -> void:
 	figure.size = figure_host.size
 	if silhouette:
 		silhouette.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_sync_portrait_overflow()
+
+
+func _sync_portrait_overflow() -> void:
+	if portrait == null or figure_host == null:
+		return
+	if not portrait.visible or portrait.texture == null:
+		portrait.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		return
+	var tex_size: Vector2 = portrait.texture.get_size()
+	if tex_size.y < 1.0 or figure_host.size.y < 8.0:
+		return
+	## 身高貼格；劍／笠可超出框，避免為塞進格子而裁掉刀尖
+	portrait.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	portrait.anchor_right = 0.0
+	portrait.anchor_bottom = 0.0
+	var scale: float = figure_host.size.y / tex_size.y
+	var draw_size: Vector2 = tex_size * scale
+	var x: float = (figure_host.size.x - draw_size.x) * 0.34
+	portrait.position = Vector2(x, figure_host.size.y - draw_size.y)
+	portrait.size = draw_size
 
 
 func _place_status_row() -> void:
@@ -210,6 +410,7 @@ func clear_unit() -> void:
 
 func set_selected(v: bool) -> void:
 	selected = v
+	_refresh_slot_shadow()
 	_update_modulate()
 
 
@@ -217,6 +418,7 @@ func set_targetable(v: bool) -> void:
 	targetable = v
 	if combatant != null and combatant.is_alive():
 		_apply_unit_style()
+	_refresh_slot_shadow()
 	_update_modulate()
 
 
@@ -226,10 +428,12 @@ func set_current_actor(v: bool) -> void:
 	_rebuild_status_icons()
 	if combatant != null and combatant.is_alive():
 		_apply_unit_style()
+	_refresh_slot_shadow()
 
 
 func set_move_dest(v: bool) -> void:
 	move_dest = v
+	_refresh_slot_shadow()
 	_update_modulate()
 
 
@@ -237,6 +441,7 @@ func set_frontier_edge(v: bool) -> void:
 	frontier_edge = v
 	if combatant == null or not combatant.is_alive():
 		_apply_empty_style()
+	_refresh_slot_shadow()
 
 
 func set_karma_tier(tier: int, animate: bool = false) -> void:
@@ -316,12 +521,14 @@ func set_intent_text(text: String) -> void:
 func refresh() -> void:
 	if combatant == null or not combatant.is_alive():
 		if empty_label:
-			empty_label.visible = true
-			empty_label.text = "·"
+			empty_label.visible = false
 		_set_body_visible(false)
+		_portrait_attacking = false
+		_clear_afterimages()
 		if demon_bar_host:
 			demon_bar_host.visible = false
 		_apply_empty_style()
+		_refresh_slot_shadow()
 		_update_modulate()
 		return
 
@@ -346,16 +553,31 @@ func refresh() -> void:
 	_refresh_hp_bar()
 	_refresh_demon_bar()
 	_rebuild_status_icons()
-	_refresh_silhouette()
+	_refresh_body_art()
 	_place_status_row()
 	_apply_unit_style()
+	_refresh_slot_shadow()
 	_update_modulate()
 
 
 func _refresh_silhouette() -> void:
+	_refresh_body_art()
+
+
+func _refresh_body_art() -> void:
 	_ensure_silhouette()
-	if silhouette == null or combatant == null:
+	_ensure_portrait()
+	if combatant == null:
 		return
+	if _uses_qingyan_portrait() and _load_qingyan_texture(false) != null:
+		_hide_silhouettes()
+		_apply_portrait_pose(_portrait_attacking)
+		return
+	if portrait:
+		portrait.visible = false
+	if silhouette == null:
+		return
+	silhouette.visible = true
 	silhouette.configure(
 		combatant.is_ally(),
 		combatant.uses_heart_demon() and combatant.possessed,
@@ -363,42 +585,43 @@ func _refresh_silhouette() -> void:
 	)
 
 
+func _clear_cell_box() -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0, 0, 0, 0)
+	style.border_color = Color(0, 0, 0, 0)
+	style.set_border_width_all(0)
+	style.set_corner_radius_all(0)
+	style.shadow_size = 0
+	return style
+
+
 func _apply_empty_style() -> void:
-	var style_empty := StyleBoxFlat.new()
-	style_empty.bg_color = InkUI.EMPTY_CELL
-	style_empty.set_border_width_all(1)
-	style_empty.border_color = InkUI.EMPTY_BORDER
-	add_theme_stylebox_override("panel", style_empty)
+	add_theme_stylebox_override("panel", _clear_cell_box())
 	if empty_label:
-		InkUI.apply_label_font(empty_label, 14, false, InkUI.MUTED)
+		empty_label.visible = false
 
 
 func _apply_unit_style() -> void:
-	var style := StyleBoxFlat.new()
-	if combatant.is_ally():
-		style.bg_color = InkUI.ALLY_CELL
-		style.border_color = InkUI.ALLY_BORDER
-	else:
-		var kc: Dictionary = karma_enemy_colors(karma_tier if karma_tier >= 0 else 0)
-		style.bg_color = kc["bg"]
-		style.border_color = kc["border"]
-	var possessed: bool = combatant.uses_heart_demon() and combatant.possessed
-	if possessed:
-		style.bg_color = style.bg_color.lerp(InkUI.XINMO.lightened(0.35), 0.45)
+	## 方格框線拿掉；佔位改由腳下墨影與立繪本身表示
+	add_theme_stylebox_override("panel", _clear_cell_box())
+
+
+func _refresh_slot_shadow() -> void:
+	_ensure_slot_shadow()
+	if slot_shadow == null:
+		return
+	var occupied: bool = combatant != null and combatant.is_alive()
+	var ally: bool = combatant == null or combatant.is_ally()
+	var emphasis: float = 0.0
 	if targetable:
-		style.bg_color = style.bg_color.lerp(InkUI.TARGET_GLOW, 0.35)
-		style.set_border_width_all(3)
-		style.border_color = InkUI.TARGET_BORDER
-	elif possessed:
-		style.set_border_width_all(3)
-		style.border_color = InkUI.XINMO
-	elif is_current_actor:
-		style.set_border_width_all(3)
-		style.border_color = InkUI.KARMA.lightened(0.15)
-	else:
-		style.set_border_width_all(2)
-	style.set_corner_radius_all(3)
-	add_theme_stylebox_override("panel", style)
+		emphasis = 1.0
+	elif move_dest:
+		emphasis = 0.85
+	elif is_current_actor or selected:
+		emphasis = 0.55
+	elif frontier_edge:
+		emphasis = 0.25
+	slot_shadow.configure(occupied, ally, emphasis)
 
 
 func _rebuild_status_icons() -> void:
@@ -604,6 +827,8 @@ func reset_fx_pose() -> void:
 	t.modulate = Color.WHITE
 	scale = Vector2.ONE
 	modulate.a = 1.0
+	_clear_afterimages()
+	show_idle_pose()
 	_update_modulate()
 	_fx_home_valid = false
 
@@ -620,6 +845,8 @@ func clear_fx_state() -> void:
 	t.modulate = Color.WHITE
 	scale = Vector2.ONE
 	modulate.a = 1.0
+	_clear_afterimages()
+	show_idle_pose()
 	_update_modulate()
 
 
@@ -628,6 +855,7 @@ func is_combatant_dead_visual() -> bool:
 
 
 func play_lunge(delta: Vector2) -> void:
+	## 舊入口：仍只做前衝；完整閃出／閃回由 play_strike_out／back 負責
 	_capture_fx_home()
 	if _fx_tween != null:
 		_fx_tween.kill()
@@ -635,8 +863,95 @@ func play_lunge(delta: Vector2) -> void:
 	t.position = _fx_home
 	_fx_tween = create_tween()
 	_fx_tween.set_ignore_time_scale(true)
-	_fx_tween.tween_property(t, "position", _fx_home + delta, 0.07).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	_fx_tween.tween_property(t, "position", _fx_home, 0.12).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	_fx_tween.tween_property(t, "position", _fx_home + delta, STRIKE_OUT_SEC).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+
+
+func _fx_host() -> Control:
+	var host: Node = get_parent()
+	if host is Control:
+		return host as Control
+	return self
+
+
+func _clear_afterimages() -> void:
+	for ghost in _afterimages:
+		if ghost != null and is_instance_valid(ghost):
+			ghost.queue_free()
+	_afterimages.clear()
+
+
+func _spawn_afterimages(delta: Vector2) -> void:
+	_clear_afterimages()
+	var host: Control = _fx_host()
+	var t: Control = _fx_target()
+	if host == null or t == null:
+		return
+	var origin: Vector2 = t.global_position
+	for i in range(3):
+		var ghost: Control
+		if portrait != null and portrait.visible and portrait.texture != null:
+			var tr := TextureRect.new()
+			tr.texture = portrait.texture
+			tr.flip_h = portrait.flip_h
+			tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			tr.stretch_mode = TextureRect.STRETCH_SCALE
+			tr.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+			ghost = tr
+			ghost.size = portrait.size
+			origin = portrait.global_position
+		else:
+			var blob := ColorRect.new()
+			blob.color = Color(0.22, 0.28, 0.30, 1.0)
+			ghost = blob
+			ghost.size = t.size
+		ghost.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		ghost.z_index = 8
+		## 舊影更靠近起點、更淡
+		var trail: float = 0.22 + float(i) * 0.22
+		var world: Vector2 = origin + delta * trail
+		ghost.modulate = Color(0.18, 0.22, 0.24, 0.16 + float(i) * 0.08)
+		host.add_child(ghost)
+		ghost.global_position = world
+		_afterimages.append(ghost)
+		## 舊影更快消失
+		var fade_sec: float = 0.12 + float(i) * 0.06
+		var tw := ghost.create_tween()
+		tw.set_ignore_time_scale(true)
+		tw.tween_property(ghost, "modulate:a", 0.0, fade_sec)
+		tw.tween_callback(ghost.queue_free)
+
+
+func play_strike_out(delta: Vector2) -> void:
+	_capture_fx_home()
+	if _fx_tween != null:
+		_fx_tween.kill()
+	show_attack_pose()
+	var t: Control = _fx_target()
+	t.position = _fx_home
+	_spawn_afterimages(delta)
+	_fx_tween = create_tween()
+	_fx_tween.set_ignore_time_scale(true)
+	_fx_tween.tween_property(t, "position", _fx_home + delta, STRIKE_OUT_SEC).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	await _fx_tween.finished
+	if not is_inside_tree():
+		return
+
+
+func play_strike_back() -> void:
+	var t: Control = _fx_target()
+	if _fx_tween != null:
+		_fx_tween.kill()
+	_fx_tween = create_tween()
+	_fx_tween.set_ignore_time_scale(true)
+	_fx_tween.tween_property(t, "position", _fx_home if _fx_home_valid else Vector2.ZERO, STRIKE_BACK_SEC).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	await _fx_tween.finished
+	if not is_inside_tree():
+		return
+	t.position = Vector2.ZERO
+	t.scale = Vector2.ONE
+	show_idle_pose()
+	_clear_afterimages()
+	_fx_home_valid = false
 
 
 ## 回復／輔助施術：輕抬＋柔亮，非攻擊拉出
@@ -725,7 +1040,8 @@ func show_float_text(lines: Array, emphasize: bool = false) -> void:
 	var host := Control.new()
 	host.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	host.set_anchors_preset(Control.PRESET_FULL_RECT)
-	host.z_index = 20
+	host.z_as_relative = false
+	host.z_index = FLOAT_Z
 	add_child(host)
 	var ally_side: bool = combatant == null or combatant.is_ally()
 	var x_off: float = size.x * 0.42 if ally_side else size.x * -0.08

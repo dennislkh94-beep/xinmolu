@@ -44,27 +44,25 @@ var _roster_members: Array = []
 var _return_to_town: bool = false
 
 @onready var battle_grid: Control = $Margin/VBox/Battlefield
-@onready var log_label: RichTextLabel = $Margin/VBox/Bottom/LogPanel/Log
 @onready var actor_info: RichTextLabel = $Margin/VBox/Bottom/ActorPanel/ActorInfo
 @onready var inspect_title: Label = $Margin/VBox/Bottom/InspectPanel/InspectMargin/InspectVBox/InspectTitle
 @onready var inspect_stats: RichTextLabel = $Margin/VBox/Bottom/InspectPanel/InspectMargin/InspectVBox/InspectStats
 @onready var inspect_skills: VBoxContainer = $Margin/VBox/Bottom/InspectPanel/InspectMargin/InspectVBox/InspectSkills
 @onready var status_label: Label = $Margin/VBox/Header/StatusLabel
 @onready var avg_demon_label: Label = $Margin/VBox/Header/AvgDemonLabel
-@onready var hint_label: Label = $Margin/VBox/Header/HintLabel
-@onready var turn_order_label: Label = $Margin/VBox/Header/TurnOrderLabel
-@onready var stage_label: Label = $Margin/VBox/Header/TitleRow/StageLabel
-@onready var reset_button: Button = $Margin/VBox/Header/TitleRow/ResetButton
-@onready var move_button: Button = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions/MoveButton
-@onready var skip_button: Button = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions/SkipButton
-@onready var sacrifice_button: Button = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions/SacrificeButton
-@onready var skill_panel: PanelContainer = $Margin/VBox/SkillPanel
-@onready var skill_unit_label: Label = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft/SkillUnitLabel
-@onready var skill_buttons: HBoxContainer = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft/SkillButtons
-@onready var skill_desc: RichTextLabel = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillDesc
-@onready var item_grid: GridContainer = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/ItemBag/ItemGrid
-@onready var use_skill_button: Button = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft/SkillActions/UseSkillButton
-@onready var cancel_skill_button: Button = $Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft/SkillActions/CancelSkillButton
+@onready var hint_label: Label = $Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox/CommandVBox/HintLabel
+@onready var turn_order_row: HBoxContainer = $Margin/VBox/Header/TurnOrderRow
+@onready var stage_label: Label = $Margin/VBox/Header/StageLabel
+@onready var reset_button: Button = $Margin/VBox/Header/ResetButton
+@onready var move_button: Button = $Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox/CommandVBox/ActionRow/MoveButton
+@onready var skip_button: Button = $Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox/CommandVBox/ActionRow/SkipButton
+@onready var sacrifice_button: Button = $Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox/CommandVBox/ActionRow/SacrificeButton
+@onready var skill_panel: PanelContainer = $Margin/VBox/Bottom/CommandPanel
+@onready var skill_buttons: HBoxContainer = $Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox/CommandVBox/SkillButtons
+@onready var skill_desc: RichTextLabel = $Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox/SkillDesc
+@onready var item_grid: GridContainer = $Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox/ItemVBox/ItemGrid
+@onready var use_skill_button: Button = $Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox/CommandVBox/ActionRow/UseSkillButton
+@onready var cancel_skill_button: Button = $Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox/CommandVBox/ActionRow/CancelSkillButton
 @onready var main_vbox: VBoxContainer = $Margin/VBox
 
 const ITEM_BAG_SLOTS: int = 10
@@ -128,15 +126,16 @@ func _apply_ink_chrome() -> void:
 	var bg := get_node_or_null("Background") as ColorRect
 	if bg:
 		bg.color = InkUI.BG
-	var title := get_node_or_null("Margin/VBox/Header/TitleRow/Title") as Label
-	if title:
-		InkUI.apply_label_font(title, 18, true, InkUI.INK)
 	InkUI.apply_label_font(stage_label, 13, false, InkUI.SECONDARY)
-	InkUI.apply_label_font(status_label, 14, false, InkUI.INK)
-	InkUI.apply_label_font(avg_demon_label, 12, false, InkUI.XINMO)
-	InkUI.apply_label_font(hint_label, 13, false, InkUI.MUTED)
-	InkUI.apply_label_font(turn_order_label, 12, false, InkUI.SECONDARY)
-	InkUI.apply_label_font(skill_unit_label, 15, false, InkUI.INK)
+	if status_label:
+		status_label.visible = false
+	if avg_demon_label:
+		avg_demon_label.visible = false
+	if hint_label:
+		hint_label.visible = false
+	var item_title := get_node_or_null("Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox/ItemVBox/ItemBagTitle") as Label
+	if item_title:
+		InkUI.apply_label_font(item_title, 11, false, InkUI.MUTED)
 	if skill_desc:
 		skill_desc.bbcode_enabled = true
 		skill_desc.fit_content = false
@@ -148,10 +147,9 @@ func _apply_ink_chrome() -> void:
 		if not skill_desc.meta_hover_ended.is_connected(_on_skill_desc_meta_hover_end):
 			skill_desc.meta_hover_ended.connect(_on_skill_desc_meta_hover_end)
 	InkUI.apply_label_font(inspect_title, 13, false, InkUI.SACRIFICE)
-	InkUI.apply_richtext_font(log_label, 12, InkUI.INK)
 	InkUI.apply_richtext_font(actor_info, 12, InkUI.INK)
 	InkUI.apply_richtext_font(inspect_stats, 11, InkUI.INK)
-	InkUI.apply_button_font(reset_button, 13)
+	InkUI.apply_button_font(reset_button, 12)
 	InkUI.apply_button_font(move_button, 14)
 	InkUI.apply_button_font(skip_button, 14)
 	InkUI.apply_button_font(sacrifice_button, 14)
@@ -161,8 +159,8 @@ func _apply_ink_chrome() -> void:
 	_style_neutral_button(use_skill_button)
 	_style_neutral_button(cancel_skill_button)
 	for panel_path in [
-		"Margin/VBox/Bottom/LogPanel",
 		"Margin/VBox/Bottom/ActorPanel",
+		"Margin/VBox/Bottom/CommandPanel",
 		"Margin/VBox/Bottom/InspectPanel",
 	]:
 		var panel := get_node_or_null(panel_path) as PanelContainer
@@ -170,11 +168,12 @@ func _apply_ink_chrome() -> void:
 			panel.add_theme_stylebox_override("panel", InkUI.panel_style())
 
 
+
 func _build_karma_bar() -> void:
 	## 水平跟 VBox 伸展即可；勿用戰場像素寬當 min_size（會撐破 Margin／觸發再排版）。
 	karma_bar_host = PanelContainer.new()
 	karma_bar_host.name = "KarmaBar"
-	karma_bar_host.custom_minimum_size = Vector2(0, 20)
+	karma_bar_host.custom_minimum_size = Vector2(0, 18)
 	karma_bar_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	karma_bar_host.add_theme_stylebox_override("panel", InkUI.panel_style(InkUI.PANEL, InkUI.STROKE, 3))
 
@@ -239,7 +238,8 @@ func _lock_chrome_heights() -> void:
 	## 點選後說明／檢視變長時，禁止撐高底欄或技能列去擠戰場
 	if skill_panel:
 		skill_panel.clip_contents = true
-		skill_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+		skill_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		skill_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	if skill_desc:
 		skill_desc.fit_content = false
 		skill_desc.scroll_active = true
@@ -247,6 +247,9 @@ func _lock_chrome_heights() -> void:
 	if bottom:
 		bottom.clip_contents = true
 		bottom.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+		bottom.custom_minimum_size = Vector2(0, 180)
+	if battle_grid:
+		battle_grid.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	if inspect_stats:
 		inspect_stats.fit_content = false
 		inspect_stats.scroll_active = true
@@ -314,11 +317,12 @@ func _build_item_bag_slots() -> void:
 	while item_grid.get_child_count() > 0:
 		var old: Node = item_grid.get_child(0)
 		item_grid.remove_child(old)
-		old.free()
+		old.queue_free()
 	for i in range(ITEM_BAG_SLOTS):
 		var slot := Button.new()
-		slot.custom_minimum_size = Vector2(40, 32)
-		slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		slot.custom_minimum_size = Vector2(32, 32)
+		slot.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		slot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		slot.focus_mode = Control.FOCUS_NONE
 		slot.clip_text = true
 		InkUI.apply_button_font(slot, 10)
@@ -335,7 +339,7 @@ func _style_item_slot(btn: Button, filled: bool) -> void:
 		normal.bg_color = InkUI.PANEL.darkened(0.04)
 		normal.border_color = InkUI.STROKE
 	normal.set_border_width_all(1)
-	normal.set_corner_radius_all(3)
+	normal.set_corner_radius_all(0)
 	normal.content_margin_left = 2
 	normal.content_margin_right = 2
 	normal.content_margin_top = 2
@@ -348,6 +352,55 @@ func _style_item_slot(btn: Button, filled: bool) -> void:
 	disabled_sb.bg_color = InkUI.EMPTY_CELL
 	disabled_sb.border_color = InkUI.STROKE.darkened(0.1)
 	btn.add_theme_stylebox_override("disabled", disabled_sb)
+
+
+func _skill_icon_path(skill: SkillData) -> String:
+	match String(skill.skill_id):
+		"smoke_pierce":
+			return "res://assets/art/battle/temp/skill_smoke_pierce.png"
+		"ask_blade":
+			return "res://assets/art/battle/temp/skill_ask_blade.png"
+		"sword_focus":
+			return "res://assets/art/battle/temp/skill_sword_focus.png"
+		_:
+			return ""
+
+
+func _square_icon_style(bg: Color, border: Color) -> StyleBoxFlat:
+	var style := InkUI.button_style(bg, border, 0)
+	style.content_margin_left = 2
+	style.content_margin_right = 2
+	style.content_margin_top = 2
+	style.content_margin_bottom = 2
+	return style
+
+
+func _style_skill_icon_button(btn: Button, skill: SkillData) -> void:
+	var normal := _square_icon_style(InkUI.PANEL, InkUI.STROKE)
+	btn.add_theme_stylebox_override("normal", normal)
+	var hover := normal.duplicate()
+	hover.bg_color = InkUI.PANEL.darkened(0.06)
+	btn.add_theme_stylebox_override("hover", hover)
+	var pressed := normal.duplicate()
+	pressed.bg_color = InkUI.STROKE.lightened(0.2)
+	btn.add_theme_stylebox_override("pressed", pressed)
+	var disabled := normal.duplicate()
+	disabled.bg_color = InkUI.EMPTY_CELL
+	disabled.border_color = InkUI.STROKE.darkened(0.1)
+	btn.add_theme_stylebox_override("disabled", disabled)
+	var path: String = _skill_icon_path(skill)
+	if path != "" and ResourceLoader.exists(path):
+		btn.text = ""
+		btn.icon = load(path) as Texture2D
+		btn.expand_icon = true
+		btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		btn.vertical_icon_alignment = VERTICAL_ALIGNMENT_CENTER
+		btn.add_theme_constant_override("icon_max_width", 52)
+		btn.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+		btn.clip_contents = true
+	else:
+		btn.text = skill.skill_name
+		InkUI.apply_button_font(btn, 11)
 
 
 func _style_neutral_button(btn: Button) -> void:
@@ -428,7 +481,7 @@ func _layout_iso_battlefield() -> void:
 	var h: float = maxf(battle_grid.size.y, 80.0)
 	## 共業條只跟水平伸展，勿把 min_width 設成戰場寬——會觸發 VBox 再排版迴圈變形
 	if karma_bar_host != null:
-		karma_bar_host.custom_minimum_size = Vector2(0, 20)
+		karma_bar_host.custom_minimum_size = Vector2(0, 18)
 		karma_bar_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	## 界線前推重排前清演出／震動，避免舊 tween／fx_home 把格「浮」回舊位
 	## 演出進行中只改座標、不清 tween（否則受擊被 layout 掐掉）
@@ -486,6 +539,7 @@ func _make_unit_cell(unit_script: Script) -> Panel:
 	vbox.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT, Control.PRESET_MODE_MINSIZE, 2)
 	vbox.add_theme_constant_override("separation", 1)
 	vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vbox.clip_contents = false
 	cell.add_child(vbox)
 
 	var intent_l := Label.new()
@@ -514,13 +568,8 @@ func _make_unit_cell(unit_script: Script) -> Panel:
 	## 勿 FULL_RECT：前衝／受擊要改 position，錨點會把位移吃掉或打壞
 	figure.position = Vector2.ZERO
 	figure.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	figure.clip_contents = false
 	figure_host.add_child(figure)
-
-	var silhouette := Control.new()
-	silhouette.name = "Silhouette"
-	silhouette.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	silhouette.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	figure.add_child(silhouette)
 
 	var status_row := HBoxContainer.new()
 	status_row.name = "StatusRow"
@@ -971,12 +1020,7 @@ func _refresh_grid() -> void:
 
 
 func _refresh_log() -> void:
-	log_label.clear()
-	if state == null:
-		return
-	var start: int = maxi(0, state.log_lines.size() - 16)
-	for i in range(start, state.log_lines.size()):
-		log_label.append_text(_colorize_log_line(state.log_lines[i]) + "\n")
+	## 戰鬥記錄不再佔底欄；狀態改由關卡簽、行動格、屬性欄與飄字承擔。
 	_refresh_karma_hud()
 
 
@@ -1182,26 +1226,21 @@ func _refresh_actor_panel() -> void:
 	if actor == null or not actor.is_alive():
 		actor_info.append_text("[color=%s]等待下一位…[/color]" % InkUI.LOG_MUTED)
 		return
-	var side_col: String = InkUI.LOG_ALLY if actor.is_ally() else InkUI.LOG_ENEMY
+	var name_col: String = "#2F6A72" if actor.is_ally() else InkUI.LOG_ENEMY
+	var name_size: int = 20 if actor.display_name == "青煙" else 16
 	var dao: String = (" · %s" % actor.dao_path) if actor.dao_path != "" else ""
-	actor_info.append_text("[color=%s]行動中[/color]\n" % side_col)
-	actor_info.append_text("[color=%s]%s%s[/color]\n" % [InkUI.LOG_INK, actor.display_name, dao])
+	actor_info.append_text("[font_size=%d][color=%s]%s[/color][/font_size][color=%s]%s[/color]\n" % [
+		name_size, name_col, actor.display_name, InkUI.LOG_SECONDARY, dao,
+	])
 	actor_info.append_text("HP %d/%d" % [actor.hp, actor.max_hp])
 	if actor.uses_heart_demon():
 		actor_info.append_text("  心魔 %d/%d" % [actor.heart_demon, actor.max_heart_demon])
-	actor_info.append_text("\n攻%d  防%d  速%d\n閃%d%%  會%d%%（×%.1f）\n" % [
+	actor_info.append_text("\n攻%d  防%d  速%d\n閃%d%%  會%d%%（×%.1f）" % [
 		actor.attack_power, actor.defense, actor.speed,
 		int(round(actor.dodge_chance * 100.0)),
 		int(round(actor.crit_chance * 100.0)),
 		actor.crit_multiplier,
 	])
-	actor_info.append_text("站位 欄%d 排%d\n" % [actor.grid_x + 1, actor.grid_y + 1])
-	if actor.is_ally() and not actor.skills.is_empty():
-		var names: PackedStringArray = PackedStringArray()
-		for s in actor.skills:
-			if s != null:
-				names.append(s.skill_name)
-		actor_info.append_text("技能：%s" % "／".join(names))
 
 
 func _refresh_inspect_panel() -> void:
@@ -1252,15 +1291,73 @@ func _on_inspect_skill_pressed(enemy: Combatant, skill: SkillData) -> void:
 	inspect_stats.append_text(skill.get_full_description(enemy))
 
 
+func _short_turn_name(full: String) -> String:
+	var t: String = full.strip_edges()
+	if t.length() <= 2:
+		return t
+	return t.substr(0, 2)
+
+
+func _refresh_turn_order_chips(ended: bool) -> void:
+	if turn_order_row == null:
+		return
+	for child in turn_order_row.get_children():
+		turn_order_row.remove_child(child)
+		child.queue_free()
+	if ended or state == null:
+		return
+	var actor: Combatant = state.current_actor()
+	var remaining_ids: Dictionary = {}
+	for unit in state.turn_order.remaining_including_current():
+		if unit != null:
+			remaining_ids[unit.id] = true
+	for unit in state.turn_order.round_order:
+		if unit == null or not unit.is_alive():
+			continue
+		var chip := PanelContainer.new()
+		chip.custom_minimum_size = Vector2(30, 24)
+		chip.mouse_filter = Control.MOUSE_FILTER_STOP
+		chip.tooltip_text = unit.display_name
+		var is_now: bool = actor != null and unit == actor
+		var waiting: bool = remaining_ids.has(unit.id)
+		var bg := StyleBoxFlat.new()
+		if is_now:
+			bg.bg_color = InkUI.INK
+			bg.border_color = InkUI.INK
+		elif waiting:
+			bg.bg_color = InkUI.PANEL.darkened(0.08)
+			bg.border_color = InkUI.STROKE
+		else:
+			bg.bg_color = InkUI.EMPTY_CELL
+			bg.border_color = InkUI.EMPTY_BORDER
+		bg.set_border_width_all(1)
+		bg.set_corner_radius_all(2)
+		bg.content_margin_left = 4
+		bg.content_margin_right = 4
+		chip.add_theme_stylebox_override("panel", bg)
+		var lab := Label.new()
+		lab.text = _short_turn_name(unit.display_name)
+		lab.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		lab.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		var fg: Color = Color("F5F0EA") if is_now else (InkUI.INK if waiting else InkUI.MUTED)
+		InkUI.apply_label_font(lab, 11, false, fg)
+		lab.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		chip.add_child(lab)
+		turn_order_row.add_child(chip)
+
+
 func _refresh_hud() -> void:
-	stage_label.text = "關卡 %d/%d · %s" % [
-		stage_index + 1, campaign.size(), state.encounter_title if state else "",
+	var enc_title: String = state.encounter_title if state != null else ""
+	if enc_title.strip_edges() == "":
+		enc_title = "第一關．廢徑遭遇"
+	stage_label.text = enc_title
+	stage_label.tooltip_text = "關卡 %d/%d · 第 %d 回合" % [
+		stage_index + 1, campaign.size(), state.round_index if state != null else 1,
 	]
 
 	if campaign_status == CampaignStatus.CLEARED:
-		status_label.text = "秘境清空 · 偽丹使已滅"
-		hint_label.text = "三關皆破。可重置戰役再戰。"
-		turn_order_label.text = "速度序：（戰役結束）"
+		hint_label.text = "三關皆破。可重置再戰。"
+		_refresh_turn_order_chips(true)
 		_set_action_buttons(false, false, false)
 		return
 
@@ -1268,54 +1365,33 @@ func _refresh_hud() -> void:
 		ui_mode = UiMode.IDLE
 		match state.winner:
 			"ally":
-				status_label.text = "本關勝利 · 第 %d 回合" % state.round_index
 				if stage_index >= campaign.size() - 1:
 					hint_label.text = "頭目已斬。戰役結束。"
 				else:
 					hint_label.text = "即將進入下一關…"
 			"enemy":
-				status_label.text = "本關敗北 · 第 %d 回合" % state.round_index
 				hint_label.text = "秘境失手。可重置戰役。"
 				campaign_status = CampaignStatus.FAILED
 			_:
-				status_label.text = "結束 · 第 %d 回合" % state.round_index
 				hint_label.text = "戰鬥結束。"
-		turn_order_label.text = "速度序：（結束）"
+		_refresh_turn_order_chips(true)
 		_set_action_buttons(false, false, false)
 		return
 
-	var remaining: String = state.turn_order.remaining_label()
-	turn_order_label.text = "速度序：%s" % state.turn_order.order_label(false)
-	turn_order_label.tooltip_text = ("剩餘：%s" % remaining) if remaining != "" else turn_order_label.text
+	_refresh_turn_order_chips(false)
 
 	var actor: Combatant = state.current_actor()
 	if actor == null:
-		status_label.text = "第 %d 回合 · %s" % [state.round_index, BattlePhase.label(state.phase())]
 		hint_label.text = "回合銜接中"
 		_set_action_buttons(false, false, false)
 		return
 
-	var side: String = "我方" if actor.is_ally() else "敵方"
-	var demon_warn: String = ""
-	if actor.is_ally() and actor.possessed:
-		demon_warn = " · 入魔"
-		if actor.turn_affliction != "" and actor.turn_affliction != Combatant.AFFLICTION_NONE:
-			demon_warn += "·%s" % actor.turn_affliction
-	elif actor.is_ally() and actor.heart_demon >= int(Combatant.POSSESSION_THRESHOLD * 0.85):
-		demon_warn = " · 將入魔"
-	status_label.text = "第 %d 回合 · %s（%s 速%d）%s" % [
-		state.round_index, actor.display_name, side, actor.speed, demon_warn,
-	]
-
 	match ui_mode:
 		UiMode.PICK_SKILL:
-			hint_label.text = "選技能，或右側移動／調息／獻祭"
+			hint_label.text = ""
 			_set_action_buttons(true, true, true)
 		UiMode.PICK_TARGET:
-			var target_hint: String = "敵方" if confirmed_skill != null and confirmed_skill.is_enemy_target() else "我方"
-			hint_label.text = "「%s」——直接點合法%s" % [
-				confirmed_skill.skill_name if confirmed_skill else "技能", target_hint,
-			]
+			hint_label.text = ""
 			_set_action_buttons(false, false, false)
 		UiMode.PICK_MOVE:
 			hint_label.text = "點亮格移動一格（前後改欄心魔+%d）" % Combatant.MOVE_COLUMN_HEART_DEMON
@@ -1334,10 +1410,10 @@ func _refresh_hud() -> void:
 			_set_action_buttons(false, false, false)
 		_:
 			if actor.is_ally():
-				hint_label.text = "選技能，或右側移動／調息／獻祭"
+				hint_label.text = ""
 				_set_action_buttons(true, true, true)
 			else:
-				hint_label.text = "敵方行動中"
+				hint_label.text = ""
 				_set_action_buttons(false, false, false)
 
 
@@ -1355,8 +1431,11 @@ func _set_action_buttons(can_move: bool, can_breathe: bool, can_sacrifice: bool)
 
 
 func _refresh_skill_panel() -> void:
-	for child in skill_buttons.get_children():
-		child.queue_free()
+	while skill_buttons.get_child_count() > 0:
+		var old_skill: Node = skill_buttons.get_child(0)
+		skill_buttons.remove_child(old_skill)
+		## 不可在 pressed 回呼裡立刻 free 該鈕，否則 GUI 鎖死、後面按鈕全點不到
+		old_skill.queue_free()
 
 	skill_panel.visible = true
 
@@ -1365,7 +1444,7 @@ func _refresh_skill_panel() -> void:
 		actor = state.current_actor()
 
 	if ui_mode == UiMode.VOLUNTARY_OFFER and voluntary_offerer != null:
-		skill_unit_label.text = "自願殉隊 · %s" % voluntary_offerer.display_name
+		_set_skill_desc_plain("自願殉隊 · %s" % voluntary_offerer.display_name)
 		var accept_btn := Button.new()
 		accept_btn.text = "接受殉隊"
 		accept_btn.custom_minimum_size = Vector2(110, 32)
@@ -1407,34 +1486,33 @@ func _refresh_skill_panel() -> void:
 
 	if interactive:
 		var show_for: Combatant = selected_attacker if selected_attacker != null else actor
-		skill_unit_label.text = "%s 的技能" % show_for.display_name
 		for skill in show_for.skills:
 			var btn := Button.new()
-			btn.text = skill.skill_name
-			btn.custom_minimum_size = Vector2(44, 44)
+			btn.custom_minimum_size = Vector2(56, 56)
+			btn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+			btn.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 			btn.clip_text = true
-			btn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			btn.tooltip_text = skill.skill_name
 			btn.pressed.connect(_on_skill_highlight.bind(show_for, skill))
-			_style_neutral_button(btn)
-			InkUI.apply_button_font(btn, 11)
+			_style_skill_icon_button(btn, skill)
 			if highlighted_skill != null and highlighted_skill.skill_id == skill.skill_id:
-				btn.modulate = Color(1.06, 1.04, 0.98)
+				btn.modulate = Color(1.08, 1.05, 0.96)
 			if confirmed_skill != null and confirmed_skill.skill_id == skill.skill_id:
-				btn.modulate = Color(1.1, 1.06, 0.96)
+				btn.modulate = Color(1.12, 1.08, 0.94)
 			if ui_mode != UiMode.PICK_SKILL and ui_mode != UiMode.IDLE and ui_mode != UiMode.PICK_TARGET:
 				btn.disabled = true
 			skill_buttons.add_child(btn)
 		## 預留第四技能空框；現階段不顯示內容
 		while skill_buttons.get_child_count() < 4:
 			var reserved := Panel.new()
-			reserved.custom_minimum_size = Vector2(44, 44)
+			reserved.custom_minimum_size = Vector2(56, 56)
 			reserved.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			reserved.tooltip_text = "未習得"
 			var empty_style := StyleBoxFlat.new()
 			empty_style.bg_color = InkUI.EMPTY_CELL
 			empty_style.border_color = InkUI.EMPTY_BORDER
 			empty_style.set_border_width_all(1)
+			empty_style.set_corner_radius_all(0)
 			reserved.add_theme_stylebox_override("panel", empty_style)
 			skill_buttons.add_child(reserved)
 
@@ -1457,14 +1535,13 @@ func _refresh_skill_panel() -> void:
 		elif highlighted_skill != null:
 			_set_skill_desc_bbcode(highlighted_skill.get_full_description_bbcode(show_for, null))
 		else:
-			_set_skill_desc_plain("點技能後，右側顯示說明；再點目標施放。右鍵取消已選技能。")
+			_set_skill_desc_plain("")
 
 		use_skill_button.visible = false
 		use_skill_button.disabled = true
 		cancel_skill_button.disabled = false
 	else:
-		skill_unit_label.text = "技能"
-		_set_skill_desc_plain("等待行動…")
+		_set_skill_desc_plain("")
 		use_skill_button.visible = false
 		use_skill_button.disabled = true
 		cancel_skill_button.disabled = true
@@ -1799,7 +1876,7 @@ func _on_unit_clicked(combatant: Combatant) -> void:
 		highlighted_skill = null
 		confirmed_skill = null
 		ui_mode = UiMode.PICK_SKILL
-		hint_label.text = "輪到【%s】——選技能或右側行動" % combatant.display_name
+		hint_label.text = ""
 		_refresh_all()
 		return
 
@@ -1864,10 +1941,7 @@ func _on_skill_highlight(unit: Combatant, skill: SkillData) -> void:
 		_refresh_skill_panel()
 		return
 	ui_mode = UiMode.PICK_TARGET
-	if skill.is_self_cast():
-		hint_label.text = "「%s」——再點自身發動（右鍵取消）" % skill.skill_name
-	else:
-		hint_label.text = "「%s」——淺色格為可選目標（右鍵取消）" % skill.skill_name
+	hint_label.text = ""
 	_refresh_all()
 
 
@@ -2294,4 +2368,3 @@ func _resolve_blood_pill(actor: Combatant, target: Combatant) -> void:
 
 func _on_reset_pressed() -> void:
 	_start_campaign()
-

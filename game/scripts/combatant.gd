@@ -122,6 +122,20 @@ const STATUS_COUNTERSHOCK := "countershock"
 const STATUS_WINDUP := "windup"
 const STATUS_EXHAUST := "exhaust"
 const STATUS_WARD := "ward"
+const STATUS_MUD := "mud"
+const STATUS_PANJIAN := "panjian"
+const STATUS_XUEZHAI := "xuezhai"
+const STATUS_XUECHANG := "xuechang"
+## 改命調參（與 COMBAT_MATH／GameSession 同值；class_name 不引用 autoload）
+const TUNREN_HEAL_TAKEN_MULT: float = 0.85
+const TUNREN_XUECHANG_RATIO: float = 0.40
+const TUNREN_XUEZHAI_ATK_PER: int = 1
+const TUNREN_XUEZHAI_CAP: int = 3
+const TUNREN_XUEZHAI_TURNS: int = 2
+const HOUTU_NINING_SPEED: int = 1
+const HOUTU_PANJIAN_CAP: int = 3
+const HOUTU_PANJIAN_TURNS: int = 4
+const KUGONG_YINGJI_TURNS: int = 2
 ## 調息守勢（與技能固防分開顯示）
 const STATUS_GUARD := "guard"
 const VULNERABLE_DAMAGE_BONUS: float = 0.25
@@ -168,6 +182,16 @@ var skills: Array[SkillData] = []
 var statuses: Array[Dictionary] = []
 ## 劍祭殘響：攻擊命中額外心魔
 var extra_attack_heart_demon: int = 0
+## 吞刃體質：戰鬥內受療乘區（預設 1）
+var heal_taken_mult: float = 1.0
+## 護層／泥牆／盈劑：獨立於 HP 的盾
+var shield_hp: int = 0
+var shield_turns: int = 0
+## 血償債務（下次行動開始結算）
+var blood_debt: int = 0
+var settling_blood_debt: bool = false
+## 續汞：下次行動開始的殘療
+var pending_heal: int = 0
 
 
 func _init(
@@ -216,6 +240,8 @@ func _init(
 		crit_multiplier = float(stats["crit_multiplier"])
 	if stats.has("speed"):
 		speed = int(stats["speed"])
+	if stats.has("heal_taken_mult"):
+		heal_taken_mult = float(stats["heal_taken_mult"])
 	if stats.has("skills"):
 		_assign_skills(stats["skills"])
 	if skills.is_empty():
@@ -250,23 +276,117 @@ func uses_heart_demon() -> bool:
 	return is_ally() and max_heart_demon > 0
 
 
-func apply_damage(amount: int) -> int:
+func apply_damage(amount: int, from_hit: bool = false) -> int:
 	var raw: int = maxi(0, amount)
 	if has_status(STATUS_WARD):
 		var ward: Variant = get_status(STATUS_WARD)
 		var flat: int = int(ward.get("value", SAC_BODY_WARD_FLAT)) if ward != null else SAC_BODY_WARD_FLAT
 		raw = maxi(0, raw - flat)
+	if shield_hp > 0 and raw > 0:
+		var absorbed: int = mini(shield_hp, raw)
+		shield_hp -= absorbed
+		raw -= absorbed
+		if shield_hp <= 0:
+			shield_turns = 0
+	if (
+		not settling_blood_debt
+		and has_status(STATUS_XUECHANG)
+		and raw > 0
+	):
+		var deferred: int = int(floor(float(raw) * TUNREN_XUECHANG_RATIO))
+		deferred = clampi(deferred, 0, raw)
+		blood_debt += deferred
+		raw -= deferred
 	var dealt: int = clampi(raw, 0, hp)
 	hp -= dealt
+	if from_hit and (dealt > 0 or amount > 0):
+		_try_panjian_on_hit()
 	return dealt
 
 
-func heal(amount: int) -> int:
+func heal(amount: int, bypass_taken_mult: bool = false, allow_overflow_shield: bool = false) -> int:
 	if turn_affliction == AFFLICTION_FALSE_IMMORTAL:
 		return 0
-	var before: int = hp
-	hp = mini(max_hp, hp + maxi(0, amount))
-	return hp - before
+	var qty: int = maxi(0, amount)
+	if qty <= 0:
+		return 0
+	if not bypass_taken_mult and heal_taken_mult < 0.999:
+		qty = maxi(1, int(floor(float(qty) * heal_taken_mult)))
+	var missing: int = maxi(0, max_hp - hp)
+	var applied: int = mini(missing, qty)
+	hp += applied
+	var overflow: int = qty - applied
+	if allow_overflow_shield and overflow > 0:
+		add_shield(overflow, KUGONG_YINGJI_TURNS)
+	return applied
+
+
+func add_shield(amount: int, turns: int) -> void:
+	if amount <= 0:
+		return
+	shield_hp += amount
+	shield_turns = maxi(shield_turns, maxi(1, turns))
+
+
+func settle_blood_debt() -> int:
+	if blood_debt <= 0:
+		_remove_status(STATUS_XUECHANG)
+		return 0
+	var debt: int = blood_debt
+	blood_debt = 0
+	settling_blood_debt = true
+	var dealt: int = apply_damage(debt, false)
+	settling_blood_debt = false
+	_remove_status(STATUS_XUECHANG)
+	return dealt
+
+
+func effective_speed() -> int:
+	var s: int = speed
+	if has_status(STATUS_MUD):
+		s -= HOUTU_NINING_SPEED
+	return maxi(1, s)
+
+
+func effective_attack_power() -> int:
+	var atk: int = attack_power
+	var debt: Variant = get_status(STATUS_XUEZHAI)
+	if debt != null:
+		atk += int(debt.get("stacks", 0)) * TUNREN_XUEZHAI_ATK_PER
+	return maxi(1, atk)
+
+
+func add_xuezhai_stacks(gain: int) -> void:
+	if gain <= 0:
+		return
+	var existing: Variant = get_status(STATUS_XUEZHAI)
+	if existing != null:
+		var st: Dictionary = existing
+		st["stacks"] = mini(
+			TUNREN_XUEZHAI_CAP,
+			int(st.get("stacks", 0)) + gain
+		)
+		st["turns"] = TUNREN_XUEZHAI_TURNS
+		return
+	add_or_refresh_status(
+		STATUS_XUEZHAI,
+		TUNREN_XUEZHAI_TURNS,
+		mini(TUNREN_XUEZHAI_CAP, gain)
+	)
+
+
+func _try_panjian_on_hit() -> void:
+	if not has_status(STATUS_PANJIAN):
+		return
+	var fort: Variant = get_status(STATUS_FORTIFY)
+	if fort != null:
+		var st: Dictionary = fort
+		st["value"] = mini(HOUTU_PANJIAN_CAP, int(st.get("value", 0)) + 1)
+		st["turns"] = maxi(int(st.get("turns", 0)), HOUTU_PANJIAN_TURNS)
+		return
+	add_or_refresh_status(
+		STATUS_FORTIFY, HOUTU_PANJIAN_TURNS, 1, 1
+	)
 
 
 func add_heart_demon(amount: int) -> void:
@@ -477,7 +597,7 @@ func tick_status_start_of_turn() -> String:
 		_remove_status(STATUS_POISON)
 		return ""
 	var dmg: int = POISON_DAMAGE_PER_STACK * stacks
-	var dealt: int = apply_damage(dmg)
+	var dealt: int = apply_damage(dmg, false)
 	poison["stacks"] = stacks - 1
 	if int(poison["stacks"]) <= 0:
 		_remove_status(STATUS_POISON)
@@ -500,11 +620,20 @@ func tick_status_end_of_turn() -> void:
 			if int(s.get("stacks", 0)) > 0:
 				remain.append(s)
 			continue
+		## 血償在下次行動開始結算，不在回合末扣回合
+		if sid == STATUS_XUECHANG:
+			remain.append(s)
+			continue
 		var turns: int = int(s.get("turns", 0)) - 1
 		if turns > 0:
 			s["turns"] = turns
 			remain.append(s)
 	statuses = remain
+	if shield_turns > 0:
+		shield_turns -= 1
+		if shield_turns <= 0:
+			shield_hp = 0
+			shield_turns = 0
 
 
 func _remove_status(status_id: String) -> void:
@@ -565,6 +694,24 @@ func status_labels() -> Array[Dictionary]:
 				out.append({"code": "衛", "tip": "減傷盾：受擊−%d（剩%d回）" % [
 					int(s.get("value", SAC_BODY_WARD_FLAT)), int(s.get("turns", 0)),
 				]})
+			STATUS_MUD:
+				out.append({"code": "泥", "tip": "泥濘：速度−%d（剩%d回）" % [
+					HOUTU_NINING_SPEED, int(s.get("turns", 0)),
+				]})
+			STATUS_PANJIAN:
+				out.append({"code": "磐", "tip": "磐減：受擊疊固防，上限%d（剩%d回）" % [
+					HOUTU_PANJIAN_CAP, int(s.get("turns", 0)),
+				]})
+			STATUS_XUEZHAI:
+				out.append({"code": "債", "tip": "血債：攻+%d（%d層，剩%d回）" % [
+					int(s.get("stacks", 0)) * TUNREN_XUEZHAI_ATK_PER,
+					int(s.get("stacks", 0)),
+					int(s.get("turns", 0)),
+				]})
+			STATUS_XUECHANG:
+				out.append({"code": "償", "tip": "血償：債務%d，下次行動開始結算" % blood_debt})
+	if shield_hp > 0:
+		out.append({"code": "盾", "tip": "護層：剩餘%d（剩%d回）" % [shield_hp, shield_turns]})
 	if has_windup_pending() and not has_status(STATUS_WINDUP):
 		out.append({"code": "蓄", "tip": _windup_tip()})
 	return out

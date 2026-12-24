@@ -19,9 +19,9 @@ func build_queue(living_units: Array[Combatant]) -> void:
 	clear()
 	var sorted: Array[Combatant] = living_units.duplicate()
 	sorted.sort_custom(func(a: Combatant, b: Combatant) -> bool:
-		if a.speed == b.speed:
+		if a.effective_speed() == b.effective_speed():
 			return a.id < b.id
-		return a.speed > b.speed
+		return a.effective_speed() > b.effective_speed()
 	)
 	round_order = sorted
 	queue = sorted.duplicate()
@@ -61,7 +61,7 @@ func order_label(include_speed: bool = true) -> String:
 		if c == null or not c.is_alive():
 			continue
 		if include_speed:
-			names.append("%s(速%d)" % [c.display_name, c.speed])
+			names.append("%s(速%d)" % [c.display_name, c.effective_speed()])
 		else:
 			names.append(c.display_name)
 	return " → ".join(names)

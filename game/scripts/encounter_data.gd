@@ -36,7 +36,7 @@ static func campaign() -> Array[EncounterData]:
 		false,
 		[
 			{
-				"id": "e1_tank", "name": "腐甲屍", "x": 2, "y": 1,
+				"id": "e1_tank", "name": "腐甲屍", "x": 2, "y": 0,
 				"max_hp": 23, "attack_power": 5, "defense": 3,
 				"dodge_chance": 0.03, "crit_chance": 0.09, "crit_multiplier": 1.42, "speed": 7,
 				"skills": [

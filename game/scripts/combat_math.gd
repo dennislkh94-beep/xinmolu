@@ -3,6 +3,8 @@ extends RefCounted
 ## 攻擊／治療／狀態結算。調參見 docs/COMBAT_MATH.md。
 
 const ASSUMED_DEFENSE_FOR_MIN: int = 2
+const TUNREN_XUEBU_K: float = 0.50
+const TUNREN_XUEBU_CAP: float = 1.50
 
 
 ## UI 預覽：對方 0 防、不計暴擊；兩端相同則顯示單值。
@@ -10,7 +12,7 @@ static func estimate_damage_ui_preview(caster: Combatant, skill: SkillData) -> V
 	if caster == null or skill == null or skill.is_heal() or skill.is_buff():
 		return Vector2i.ZERO
 	var mult: float = skill.power_multiplier * caster.outgoing_damage_multiplier()
-	var d: int = maxi(1, int(round(float(caster.attack_power) * mult)))
+	var d: int = maxi(1, int(round(float(caster.effective_attack_power()) * mult)))
 	return Vector2i(d, d)
 
 
@@ -30,12 +32,17 @@ static func estimate_damage_ui_vs(
 		* defender.incoming_damage_multiplier()
 	)
 	var def: int = defender.effective_defense()
-	var d: int = maxi(1, int(round(float(maxi(0, caster.attack_power - def)) * mult)))
+	var d: int = maxi(1, int(round(float(maxi(0, caster.effective_attack_power() - def)) * mult)))
 	return Vector2i(d, d)
 
 
-static func roll_hit(rng: RandomNumberGenerator, defender: Combatant) -> bool:
-	return rng.randf() >= defender.dodge_chance
+static func roll_hit(
+	rng: RandomNumberGenerator,
+	defender: Combatant,
+	extra_dodge: float = 0.0
+) -> bool:
+	var dodge: float = clampf(defender.dodge_chance + extra_dodge, 0.0, 0.95)
+	return rng.randf() >= dodge
 
 
 static func roll_crit(
@@ -53,7 +60,7 @@ static func roll_crit(
 
 static func base_damage(attacker: Combatant, defender: Combatant, mult: float = 1.0) -> int:
 	var def: int = defender.effective_defense() if defender != null else 0
-	return maxi(1, int(round(float(attacker.attack_power - def) * mult)))
+	return maxi(1, int(round(float(attacker.effective_attack_power() - def) * mult)))
 
 
 static func estimate_damage_range(caster: Combatant, skill: SkillData) -> Vector2i:
@@ -76,9 +83,10 @@ static func estimate_damage_range_vs(
 		def_for_min = defender.effective_defense()
 		def_for_max = defender.effective_defense()
 		mult *= defender.incoming_damage_multiplier()
-	var dmin: int = maxi(1, int(round(float(caster.attack_power - def_for_min) * mult)))
+	var atk: int = caster.effective_attack_power()
+	var dmin: int = maxi(1, int(round(float(atk - def_for_min) * mult)))
 	var dmax: int = maxi(1, int(round(
-		float(maxi(0, caster.attack_power - def_for_max)) * mult
+		float(maxi(0, atk - def_for_max)) * mult
 		* (1.0 + caster.heart_demon_damage_bonus())
 		* caster.crit_multiplier
 	)))
@@ -99,7 +107,7 @@ static func apply_self_hp_cost(caster: Combatant, skill: SkillData, result: Dict
 		return
 	if not caster.is_alive():
 		return
-	var dealt: int = caster.apply_damage(skill.self_hp_cost)
+	var dealt: int = caster.apply_damage(skill.self_hp_cost, false)
 	result["self_hp_damage"] = dealt
 	result["attacker_hp_after"] = caster.hp
 
@@ -170,6 +178,19 @@ static func resolve_buff(caster: Combatant, target: Combatant, skill: SkillData)
 
 static func resolve_heal(caster: Combatant, target: Combatant, skill: SkillData) -> Dictionary:
 	var amount: int = skill.heal_amount if skill != null else 20
+	if (
+		skill != null
+		and skill.xuebu_enabled
+		and target != null
+		and target.is_alive()
+		and target.max_hp > 0
+	):
+		var missing_ratio: float = 1.0 - float(target.hp) / float(target.max_hp)
+		var xmult: float = minf(
+			TUNREN_XUEBU_CAP,
+			1.0 + TUNREN_XUEBU_K * missing_ratio
+		)
+		amount = maxi(1, int(round(float(amount) * xmult)))
 	var result: Dictionary = {
 		"attacker_id": caster.id,
 		"defender_id": target.id,
@@ -191,11 +212,19 @@ static func resolve_heal(caster: Combatant, target: Combatant, skill: SkillData)
 			caster.display_name, result["skill_name"], target.display_name,
 		]
 		return result
-	var healed: int = target.heal(amount)
+	var overflow_ok: bool = skill != null and skill.overflow_to_shield
+	var healed: int = target.heal(amount, false, overflow_ok)
 	result["healed"] = healed
+	if overflow_ok and target.shield_hp > 0:
+		result["shield_hp"] = target.shield_hp
+	if skill != null and skill.delayed_heal_ratio > 0.0:
+		target.pending_heal += maxi(1, int(round(float(amount) * skill.delayed_heal_ratio)))
 	var demon_txt: String = ""
-	if skill != null and skill.heal_heart_demon > 0 and target.uses_heart_demon():
-		var relieved: int = target.reduce_heart_demon(skill.heal_heart_demon)
+	var demon_cut: int = 0
+	if skill != null:
+		demon_cut = skill.heal_heart_demon + skill.extra_heal_heart_demon
+	if demon_cut > 0 and target.uses_heart_demon():
+		var relieved: int = target.reduce_heart_demon(demon_cut)
 		demon_txt = "，心魔−%d" % relieved
 	caster.add_heart_demon(2)
 	apply_self_hp_cost(caster, skill, result)
@@ -253,7 +282,8 @@ static func resolve_attack(
 	if sd != null:
 		apply_self_hp_cost(attacker, sd, result)
 
-	if not roll_hit(rng, defender):
+	var extra_dodge: float = sd.yanmu_dodge if sd != null else 0.0
+	if not roll_hit(rng, defender, extra_dodge):
 		result["dodged"] = true
 		var self_tag := ""
 		if int(result.get("self_hp_damage", 0)) > 0:
@@ -280,14 +310,18 @@ static func resolve_attack(
 		if emult != 1.0:
 			damage = maxi(1, int(round(float(damage) * emult)))
 	result["raw_damage"] = damage
-	var dealt: int = defender.apply_damage(damage)
+	var dealt: int = defender.apply_damage(damage, true)
 	result["damage_dealt"] = dealt
 	result["defender_hp_after"] = defender.hp
+	if sd != null and sd.lifesteal_ratio > 0.0 and dealt > 0 and attacker.is_alive():
+		var steal: int = maxi(1, int(round(float(dealt) * sd.lifesteal_ratio)))
+		var got: int = attacker.heal(steal, true, false)
+		result["lifesteal"] = got
 
 	var counter_dealt: int = 0
 	if defender.has_status(Combatant.STATUS_COUNTERSHOCK) and attacker.is_alive():
 		var reflect: int = maxi(1, int(round(float(defender.attack_power) * Combatant.COUNTERSHOCK_ATK_MULT)))
-		counter_dealt = attacker.apply_damage(reflect)
+		counter_dealt = attacker.apply_damage(reflect, true)
 		defender._remove_status(Combatant.STATUS_COUNTERSHOCK)
 		result["countershock_damage"] = counter_dealt
 
@@ -334,7 +368,7 @@ static func resolve_attack(
 		result["heart_demon_gained"] = demon_gain
 		var overload: int = attacker.heart_demon_overload_self_damage()
 		if overload > 0:
-			attacker.apply_damage(overload)
+			attacker.apply_damage(overload, false)
 			result["overload_self_damage"] = overload
 
 	var crit_demon: int = 0

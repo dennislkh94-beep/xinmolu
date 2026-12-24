@@ -290,6 +290,13 @@ func _enter_turn_start() -> void:
 		_enter_round_end()
 		return
 	pending_float = {}
+	_settle_turn_start_debts(actor)
+	if check_battle_end():
+		return
+	if not actor.is_alive():
+		append_log("%s 血償討命。" % actor.display_name)
+		finish_actor_turn()
+		return
 	var poison_log: String = actor.tick_status_start_of_turn()
 	if poison_log != "":
 		append_log(poison_log)
@@ -321,7 +328,7 @@ func _enter_turn_start() -> void:
 			return
 		finish_actor_turn()
 		return
-	append_log("輪到：%s（速%d）" % [actor.display_name, actor.speed])
+	append_log("輪到：%s（速%d）" % [actor.display_name, actor.effective_speed()])
 	if actor.is_ally():
 		phase_machine.change(BattlePhase.Phase.PLAYER_TURN)
 	else:
@@ -387,11 +394,13 @@ func perform_skill(
 		return _begin_windup(caster, target, sd)
 	if sd != null and sd.target_type == SkillData.TargetType.ALLY_COLUMN and sd.is_heal():
 		var result: Dictionary = _perform_column_heal(caster, target, sd)
+		_after_gaiming_cast(caster, target, sd, result)
 		check_battle_end()
 		return result
 	if sd != null and sd.target_type == SkillData.TargetType.ENEMY_ROW:
 		var row_r: Dictionary = _perform_row_attack(caster, target, sd)
 		_after_skill_side_effects(caster, sd)
+		_after_gaiming_cast(caster, target, sd, row_r)
 		check_battle_end()
 		return row_r
 	if sd != null and sd.is_self_cast():
@@ -400,6 +409,7 @@ func perform_skill(
 	append_log(str(result2.get("log", "")))
 	_try_junshi_followup(caster, target, sd, result2)
 	_after_skill_side_effects(caster, sd)
+	_after_gaiming_cast(caster, target, sd, result2)
 	check_battle_end()
 	return result2
 
@@ -516,6 +526,170 @@ func _after_skill_side_effects(caster: Combatant, sd: SkillData) -> void:
 		append_log("%s 脫力（下動無法行動）。" % caster.display_name)
 
 
+func _settle_turn_start_debts(actor: Combatant) -> void:
+	if actor == null or not actor.is_alive():
+		return
+	if actor.pending_heal > 0:
+		var want: int = actor.pending_heal
+		actor.pending_heal = 0
+		var got: int = actor.heal(want)
+		if got > 0:
+			append_log("〔續汞〕%s 殘藥再癒 %d（HP %d/%d）。" % [
+				actor.display_name, got, actor.hp, actor.max_hp,
+			])
+	if actor.has_status(Combatant.STATUS_XUECHANG) or actor.blood_debt > 0:
+		var paid: int = actor.settle_blood_debt()
+		if paid > 0:
+			append_log("〔血償〕%s 結算延遲傷 %d（HP %d/%d）。" % [
+				actor.display_name, paid, actor.hp, actor.max_hp,
+			])
+
+
+func _after_gaiming_cast(
+	caster: Combatant,
+	target: Combatant,
+	sd: SkillData,
+	result: Dictionary
+) -> void:
+	if caster == null or sd == null:
+		return
+	var hit_enemy: bool = (
+		sd.is_enemy_target()
+		and not bool(result.get("dodged", false))
+		and (
+			int(result.get("damage_dealt", 0)) > 0
+			or int(result.get("healed_total", -1)) < 0
+		)
+	)
+	if sd.is_enemy_target() and not bool(result.get("dodged", false)):
+		if result.has("hits"):
+			hit_enemy = false
+			for h in result.get("hits", []):
+				if h is Dictionary and not bool((h as Dictionary).get("dodged", false)):
+					hit_enemy = true
+					break
+		else:
+			hit_enemy = true
+	## 負面
+	if sd.alter_negative == "噬心" and hit_enemy:
+		_trigger_shixin(caster)
+	if sd.alter_negative == "泥濘" and caster.is_alive():
+		caster.add_or_refresh_status(
+			Combatant.STATUS_MUD, GameSession.HOUTU_NINING_TURNS, 1, -GameSession.HOUTU_NINING_SPEED
+		)
+		append_log("〔泥濘〕%s 腳步發沉（速−%d，%d回）。" % [
+			caster.display_name, GameSession.HOUTU_NINING_SPEED, GameSession.HOUTU_NINING_TURNS,
+		])
+	if sd.alter_negative == "汞逆" and caster.is_alive() and caster.uses_heart_demon():
+		caster.add_heart_demon(GameSession.KUGONG_NINI_DEMON)
+		append_log("〔汞逆〕%s 心魔+%d（現 %d/%d）。" % [
+			caster.display_name, GameSession.KUGONG_NINI_DEMON,
+			caster.heart_demon, caster.max_heart_demon,
+		])
+	## 正面（施放後）
+	if sd.xuezhai_on_hit and hit_enemy and caster.is_alive():
+		var gain: int = GameSession.TUNREN_XUEZHAI_HIT_STACKS
+		var killed: bool = target != null and not target.is_alive()
+		if result.has("hits"):
+			killed = false
+			for h2 in result.get("hits", []):
+				if h2 is Dictionary:
+					var hid: String = str((h2 as Dictionary).get("defender_id", ""))
+					var foe: Combatant = get_by_id(hid)
+					if foe != null and not foe.is_alive():
+						killed = true
+						break
+		if killed:
+			gain += GameSession.TUNREN_XUEZHAI_KILL_STACKS
+		caster.add_xuezhai_stacks(gain)
+		append_log("〔血債〕%s 疊至 %d 層。" % [
+			caster.display_name, caster.get_status_stacks(Combatant.STATUS_XUEZHAI),
+		])
+	if sd.xuechang_on_cast and caster.is_alive():
+		caster.add_or_refresh_status(Combatant.STATUS_XUECHANG, 99)
+		append_log("〔血償〕%s 開始記帳。" % caster.display_name)
+	if sd.panjian_on_cast and caster.is_alive():
+		caster.add_or_refresh_status(
+			Combatant.STATUS_PANJIAN, GameSession.HOUTU_PANJIAN_TURNS
+		)
+		append_log("〔磐減〕%s 沉土待打。" % caster.display_name)
+	if sd.self_shield_ratio > 0.0 and caster.is_alive():
+		var sh: int = maxi(1, int(round(float(caster.max_hp) * sd.self_shield_ratio)))
+		caster.add_shield(sh, maxi(1, sd.self_shield_turns))
+		append_log("〔護層〕%s 得盾 %d。" % [caster.display_name, sh])
+	if sd.ally_shield_ratio > 0.0:
+		var ward_t: Combatant = target if target != null else caster
+		if ward_t != null and ward_t.is_alive() and ward_t.is_ally() == caster.is_ally():
+			var ash: int = maxi(1, int(round(float(ward_t.max_hp) * sd.ally_shield_ratio)))
+			ward_t.add_shield(ash, maxi(1, sd.ally_shield_turns))
+			append_log("〔泥牆〕%s 得薄盾 %d。" % [ward_t.display_name, ash])
+	if sd.xinian_demon > 0:
+		var nt: Combatant = target if target != null else caster
+		if nt != null and nt.uses_heart_demon():
+			var rel: int = nt.reduce_heart_demon(sd.xinian_demon)
+			if rel > 0:
+				append_log("〔洗念〕%s 心魔−%d。" % [nt.display_name, rel])
+	if sd.fenji_enabled:
+		_try_fenji(caster, target, sd)
+	if sd.bengquan_step and caster.is_alive():
+		_try_bengquan_step(caster)
+	if int(result.get("lifesteal", 0)) > 0:
+		append_log("〔飲血〕%s 回血 %d。" % [caster.display_name, int(result["lifesteal"])])
+
+
+func _trigger_shixin(caster: Combatant) -> void:
+	var others: Array[Combatant] = []
+	for c in living(caster.side):
+		if c != caster and c.uses_heart_demon():
+			others.append(c)
+	if others.is_empty():
+		return
+	var victim: Combatant = others[rng.randi() % others.size()]
+	victim.add_heart_demon(GameSession.TUNREN_SHIXIN_DEMON)
+	append_log("〔噬心〕%s 的刀氣撕到 %s，心魔+%d（現 %d/%d）。" % [
+		caster.display_name, victim.display_name, GameSession.TUNREN_SHIXIN_DEMON,
+		victim.heart_demon, victim.max_heart_demon,
+	])
+
+
+func _try_bengquan_step(caster: Combatant) -> void:
+	var nx: int = caster.grid_x + (1 if caster.is_ally() else -1)
+	var ny: int = caster.grid_y
+	if not can_move_to(caster, nx, ny):
+		return
+	caster.grid_x = nx
+	caster.grid_y = ny
+	append_log("〔崩拳〕%s 踏前至 (%d,%d)。" % [caster.display_name, nx, ny])
+
+
+func _try_fenji(caster: Combatant, target: Combatant, sd: SkillData) -> void:
+	if rng.randf() >= GameSession.KUGONG_FENJI_CHANCE:
+		return
+	var anchor: Combatant = target if target != null else caster
+	if anchor == null:
+		return
+	var mates: Array[Combatant] = []
+	for c in living(caster.side):
+		if c != anchor and c.grid_x == anchor.grid_x:
+			mates.append(c)
+	if mates.is_empty():
+		return
+	var other: Combatant = mates[rng.randi() % mates.size()]
+	if sd.xinian_demon > 0 and other.uses_heart_demon():
+		var half: int = maxi(1, int(sd.xinian_demon / 2))
+		var rel: int = other.reduce_heart_demon(half)
+		append_log("〔分劑〕藥力濺到 %s，心魔−%d。" % [other.display_name, rel])
+		return
+	if sd.is_heal():
+		var half_h: int = maxi(1, int(round(float(sd.heal_amount) * 0.5)))
+		var got: int = other.heal(half_h)
+		append_log("〔分劑〕殘藥濺到 %s，回復 %d。" % [other.display_name, got])
+		return
+	if sd.apply_focus_turns > 0:
+		other.add_or_refresh_status(Combatant.STATUS_FOCUS, 1)
+		append_log("〔分劑〕殘意濺到 %s，集氣1回。" % other.display_name)
+
+
 func _perform_row_attack(caster: Combatant, _anchor: Combatant, skill: SkillData) -> Dictionary:
 	var result: Dictionary = {
 		"ok": true,
@@ -571,9 +745,21 @@ func _perform_column_heal(caster: Combatant, anchor: Combatant, skill: SkillData
 	var mates: Array[Combatant] = Targeting.column_allies(self, anchor)
 	var bits: PackedStringArray = PackedStringArray()
 	var total: int = 0
-	var amount: int = skill.heal_amount
 	for m in mates:
-		var h: int = m.heal(amount)
+		var amount: int = skill.heal_amount
+		if skill.xuebu_enabled and m.max_hp > 0:
+			var missing_ratio: float = 1.0 - float(m.hp) / float(m.max_hp)
+			var xmult: float = minf(
+				GameSession.TUNREN_XUEBU_CAP,
+				1.0 + GameSession.TUNREN_XUEBU_K * missing_ratio
+			)
+			amount = maxi(1, int(round(float(amount) * xmult)))
+		var h: int = m.heal(amount, false, skill.overflow_to_shield)
+		if skill.delayed_heal_ratio > 0.0:
+			m.pending_heal += maxi(1, int(round(float(amount) * skill.delayed_heal_ratio)))
+		var demon_cut: int = skill.heal_heart_demon + skill.extra_heal_heart_demon
+		if demon_cut > 0 and m.uses_heart_demon():
+			m.reduce_heart_demon(demon_cut)
 		total += h
 		bits.append("%s+%d" % [m.display_name, h])
 	caster.add_heart_demon(1)
@@ -1496,9 +1682,9 @@ static func _spawn_from_spec(spec: Dictionary, side: Combatant.CombatSide) -> Co
 
 static func make_party_allies() -> Array[Combatant]:
 	var allies: Array[Combatant] = []
-	# 站位（0-index；我方半場 2×3）：劍 前中、體 前下、藥 後中
+	# 站位（0-index；我方半場 2×3）：劍 前上、體 前下、藥 後上。上排先佔滿。
 	allies.append(Combatant.new(
-		"ally_sword", "青煙", Combatant.CombatSide.ALLY, 1, 1,
+		"ally_sword", "青煙", Combatant.CombatSide.ALLY, 1, 0,
 		{
 			"dao_path": Combatant.DAO_SWORD,
 			"max_hp": 21, "attack_power": 5, "defense": 1,
@@ -1518,7 +1704,7 @@ static func make_party_allies() -> Array[Combatant]:
 		}
 	))
 	allies.append(Combatant.new(
-		"ally_alchemy", "苦葵", Combatant.CombatSide.ALLY, 0, 1,
+		"ally_alchemy", "苦葵", Combatant.CombatSide.ALLY, 0, 0,
 		{
 			"dao_path": Combatant.DAO_ALCHEMY,
 			"max_hp": 22, "attack_power": 4, "defense": 1,
@@ -1627,6 +1813,68 @@ static func skill_summaries_for_dao(dao_path: String) -> Array:
 	return out
 
 
+static func _apply_gaiming_to_skill(sk: SkillData, a: Dictionary) -> void:
+	if sk == null:
+		return
+	sk.alter_negative = str(a.get("negative", ""))
+	sk.alter_positive = str(a.get("positive", ""))
+	if sk.alter_negative == "自損":
+		sk.self_hp_cost += GameSession.RUIJIN_SELF_HP_COST
+	match sk.alter_positive:
+		"凝練":
+			if sk.is_heal():
+				sk.heal_amount = maxi(
+					1,
+					int(round(float(sk.heal_amount) * (1.0 + GameSession.NINGLIAN_EFFICACY_BONUS)))
+				)
+			elif not sk.is_buff():
+				sk.power_multiplier += GameSession.NINGLIAN_EFFICACY_BONUS
+		"軍勢":
+			sk.junshi_enabled = true
+		"破甲":
+			sk.apply_armor_break_turns = maxi(sk.apply_armor_break_turns, 2)
+			sk.armor_break_defense = maxi(sk.armor_break_defense, 1)
+		"荊棘":
+			sk.apply_countershock_stacks = maxi(sk.apply_countershock_stacks, 1)
+		"割脈":
+			sk.apply_focus_turns = maxi(sk.apply_focus_turns, 2)
+		"飲血":
+			sk.lifesteal_ratio = GameSession.TUNREN_YINXUE_RATIO
+		"血債":
+			sk.xuezhai_on_hit = true
+		"血償":
+			sk.xuechang_on_cast = true
+		"血哺":
+			sk.xuebu_enabled = true
+		"血印":
+			sk.apply_vulnerable_turns = maxi(sk.apply_vulnerable_turns, GameSession.TUNREN_XUEYIN_TURNS)
+		"崩拳":
+			sk.range_max += GameSession.HOUTU_BENGQUAN_RANGE
+			sk.bengquan_step = true
+		"磐減":
+			sk.panjian_on_cast = true
+		"護層":
+			sk.self_shield_ratio = GameSession.HOUTU_HUCENG_RATIO
+			sk.self_shield_turns = GameSession.HOUTU_HUCENG_TURNS
+		"掩目":
+			sk.yanmu_dodge = GameSession.HOUTU_YANMU_DODGE
+		"泥牆":
+			sk.ally_shield_ratio = GameSession.HOUTU_NIQIANG_RATIO
+			sk.ally_shield_turns = GameSession.HOUTU_NIQIANG_TURNS
+		"盈劑":
+			sk.overflow_to_shield = true
+		"續汞":
+			sk.delayed_heal_ratio = GameSession.KUGONG_XUMO_RATIO
+		"澄滴":
+			sk.extra_heal_heart_demon += GameSession.KUGONG_CHENGDI_DEMON
+		"滯毒":
+			sk.apply_poison_stacks += GameSession.KUGONG_ZHIDU_STACKS
+		"洗念":
+			sk.xinian_demon = GameSession.KUGONG_XINIAN_DEMON
+		"分劑":
+			sk.fenji_enabled = true
+
+
 static func make_ally_from_roster_entry(entry: Dictionary) -> Combatant:
 	var dao := str(entry.get("dao_path", Combatant.DAO_SWORD))
 	var skills: Array = skills_for_dao(dao)
@@ -1651,34 +1899,10 @@ static func make_ally_from_roster_entry(entry: Dictionary) -> Combatant:
 						int(round(float((sk as SkillData).heal_amount) * (1.0 + GameSession.GAIMING_EFFICACY_BONUS)))
 					)
 				# 自損＝施放自傷 HP；心魔詞條若有則與技能原代價疊加（+=），不取高
-				if str(a.get("negative", "")) == "自損":
-					(sk as SkillData).self_hp_cost += GameSession.RUIJIN_SELF_HP_COST
+				_apply_gaiming_to_skill(sk as SkillData, a)
 				var hd_add: int = int(a.get("self_heart_demon_add", 0))
 				if hd_add > 0:
 					(sk as SkillData).self_heart_demon += hd_add
-				var pos := str(a.get("positive", ""))
-				match pos:
-					"凝練":
-						if not (sk as SkillData).is_heal() and not (sk as SkillData).is_buff():
-							(sk as SkillData).power_multiplier += GameSession.NINGLIAN_EFFICACY_BONUS
-					"軍勢":
-						(sk as SkillData).junshi_enabled = true
-					"破甲":
-						(sk as SkillData).apply_armor_break_turns = maxi(
-							(sk as SkillData).apply_armor_break_turns, 2
-						)
-						(sk as SkillData).armor_break_defense = maxi(
-							(sk as SkillData).armor_break_defense, 1
-						)
-					"荊棘":
-						(sk as SkillData).apply_countershock_stacks = maxi(
-							(sk as SkillData).apply_countershock_stacks, 1
-						)
-					"割脈":
-						## 治療目標獲短暫攻勢；用集氣近似「銳利」
-						(sk as SkillData).apply_focus_turns = maxi(
-							(sk as SkillData).apply_focus_turns, 2
-						)
 	var c := Combatant.new(
 		str(entry.get("id", "ally")),
 		str(entry.get("display_name", "棄徒")),
@@ -1697,6 +1921,7 @@ static func make_ally_from_roster_entry(entry: Dictionary) -> Combatant:
 			"heart_demon": int(entry.get("heart_demon", 0)),
 			"max_heart_demon": int(entry.get("max_heart_demon", 100)),
 			"speed": int(entry.get("speed", 10)),
+			"heal_taken_mult": float(entry.get("heal_taken_mult", 1.0)),
 			"skills": skills,
 		}
 	)

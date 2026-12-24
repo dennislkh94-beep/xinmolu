@@ -46,6 +46,12 @@ func _init() -> void:
 	failures += _test_telemetry_write_smoke_when_enabled()
 	failures += _test_grid_is_two_by_three_halves()
 	failures += _test_karma_tiers_and_combat_mods()
+	failures += _test_tunren_heal_and_yinxue()
+	failures += _test_tunren_shixin_and_xuezhai()
+	failures += _test_tunren_xuechang()
+	failures += _test_houtu_nining_huceng_panjian()
+	failures += _test_houtu_bengquan_and_yanmu()
+	failures += _test_kugong_yingji_xumo_chengdi()
 
 	if failures == 0:
 		print("ALL_TESTS_PASSED")
@@ -546,7 +552,9 @@ func _test_battlefield_layout_no_overlap_after_push() -> int:
 	for split in [BattleState.ENEMY_MIN_X, BattleState.ENEMY_MIN_X + 1]:
 		var layout: Dictionary = BattlefieldLayoutScript.compute(800.0, 280.0, split)
 		var mid_x: float = float(layout.get("mid_x", 0.0))
-		var expect_mid: float = 16.0 + (800.0 - 32.0) * float(split) / float(BattleState.GRID_W)
+		var pad_l: float = BattlefieldLayoutScript.PAD_LEFT
+		var pad_r: float = BattlefieldLayoutScript.PAD_RIGHT
+		var expect_mid: float = pad_l + (800.0 - pad_l - pad_r) * float(split) / float(BattleState.GRID_W)
 		ok = ok and is_equal_approx(mid_x, expect_mid)
 		ok = ok and int(layout.get("ally_cols", -1)) == split
 		ok = ok and int(layout.get("enemy_cols", -1)) == BattleState.GRID_W - split
@@ -588,14 +596,14 @@ func _test_battlefield_layout_three_rows_fit_target_height() -> int:
 		for y in range(BattleState.GRID_H):
 			for x in range(BattleState.GRID_W):
 				var r: Rect2 = cells[Vector2i(x, y)] as Rect2
-				ok = ok and r.position.x >= -0.05 and r.position.y >= -0.05
-				ok = ok and r.end.x <= bw + 0.05 and r.end.y <= bh + 0.05
+				ok = ok and r.position.x >= BattlefieldLayoutScript.PAD_LEFT - 0.05 and r.position.y >= -0.05
+				ok = ok and r.end.x <= bw - BattlefieldLayoutScript.PAD_RIGHT + 0.05 and r.end.y <= bh + 0.05
 				ok = ok and r.size.x > 8.0 and r.size.y > 8.0
 				if y == BattleState.GRID_H - 1:
 					front_h = maxf(front_h, r.size.y)
 				if y == 0:
 					back_h = minf(back_h, r.size.y)
-		ok = ok and front_h >= 120.0 and front_h <= 172.0
+		ok = ok and front_h >= 120.0 and front_h <= 192.0
 		ok = ok and back_h >= 110.0
 	return _expect(ok, "battlefield_layout_three_rows_fit_target_height")
 
@@ -606,6 +614,8 @@ func _test_combat_feedback_constants() -> int:
 	var ok: bool = script != null
 	var consts: Dictionary = script.get_script_constant_map() if script else {}
 	ok = ok and is_equal_approx(float(consts.get("CRIT_HIT_STOP_SEC", -1.0)), 0.018)
+	ok = ok and float(consts.get("LUNGE_DIST", 0.0)) >= 28.0 \
+		and float(consts.get("LUNGE_DIST", 0.0)) <= 40.0
 	ok = ok and float(consts.get("SHAKE_STRENGTH", 0.0)) > 0.5 \
 		and float(consts.get("SHAKE_STRENGTH", 0.0)) < 0.9
 	var fx: Node = script.new() as Node
@@ -624,9 +634,9 @@ func _test_default_party_positions() -> int:
 	for a in allies:
 		by_id[a.id] = a
 	var ok: bool = (
-		by_id["ally_sword"].grid_x == 1 and by_id["ally_sword"].grid_y == 1
+		by_id["ally_sword"].grid_x == 1 and by_id["ally_sword"].grid_y == 0
 		and by_id["ally_body"].grid_x == 1 and by_id["ally_body"].grid_y == 2
-		and by_id["ally_alchemy"].grid_x == 0 and by_id["ally_alchemy"].grid_y == 1
+		and by_id["ally_alchemy"].grid_x == 0 and by_id["ally_alchemy"].grid_y == 0
 	)
 	return _expect(ok, "default_party_positions")
 
@@ -941,3 +951,185 @@ func _test_karma_tiers_and_combat_mods() -> int:
 	)
 
 
+func _alter_skill(sk: SkillData, neg: String, pos: String) -> void:
+	if sk.is_heal():
+		sk.heal_amount = maxi(
+			1, int(round(float(sk.heal_amount) * (1.0 + GameSession.GAIMING_EFFICACY_BONUS)))
+		)
+	elif not sk.is_buff():
+		sk.power_multiplier += GameSession.GAIMING_EFFICACY_BONUS
+	BattleState._apply_gaiming_to_skill(sk, {"negative": neg, "positive": pos})
+
+
+func _test_tunren_heal_and_yinxue() -> int:
+	var tun := Combatant.new("t", "吞", Combatant.CombatSide.ALLY, 1, 1, {
+		"max_hp": 20, "hp": 10, "attack_power": 10, "defense": 0,
+		"dodge_chance": 0.0, "crit_chance": 0.0, "heart_demon": 0,
+		"heal_taken_mult": GameSession.TUNREN_HEAL_TAKEN_MULT,
+		"skills": BattleState._sword_skills(),
+	})
+	var got: int = tun.heal(10)
+	var ok_mult: bool = got == 8
+	var sk: SkillData = tun.get_skill("smoke_pierce")
+	_alter_skill(sk, "噬心", "飲血")
+	var enemy := Combatant.new("e", "敵", Combatant.CombatSide.ENEMY, 2, 1, {
+		"max_hp": 40, "attack_power": 1, "defense": 0, "dodge_chance": 0.0, "crit_chance": 0.0,
+	})
+	var state := BattleState.new(3)
+	state.add_combatant(tun)
+	state.add_combatant(enemy)
+	tun.hp = 10
+	var hp0: int = tun.hp
+	state.perform_skill(tun, enemy, sk)
+	var ok_steal: bool = tun.hp > hp0
+	return _expect(ok_mult and ok_steal, "tunren_heal_and_yinxue")
+
+
+func _test_tunren_shixin_and_xuezhai() -> int:
+	var tun := Combatant.new("t", "吞", Combatant.CombatSide.ALLY, 1, 1, {
+		"max_hp": 30, "attack_power": 12, "defense": 0,
+		"dodge_chance": 0.0, "crit_chance": 0.0, "heart_demon": 0,
+		"skills": BattleState._sword_skills(),
+	})
+	var mate := Combatant.new("m", "伴", Combatant.CombatSide.ALLY, 0, 1, {
+		"max_hp": 20, "heart_demon": 10, "max_heart_demon": 100,
+	})
+	var enemy := Combatant.new("e", "敵", Combatant.CombatSide.ENEMY, 2, 1, {
+		"max_hp": 8, "attack_power": 1, "defense": 0, "dodge_chance": 0.0, "crit_chance": 0.0,
+	})
+	var sk: SkillData = tun.get_skill("smoke_pierce")
+	_alter_skill(sk, "噬心", "血債")
+	var state := BattleState.new(7)
+	state.add_combatant(tun)
+	state.add_combatant(mate)
+	state.add_combatant(enemy)
+	var d0: int = mate.heart_demon
+	state.perform_skill(tun, enemy, sk)
+	var ok_xin: bool = mate.heart_demon == d0 + GameSession.TUNREN_SHIXIN_DEMON
+	var stacks: int = tun.get_status_stacks(Combatant.STATUS_XUEZHAI)
+	var ok_debt: bool = stacks >= GameSession.TUNREN_XUEZHAI_HIT_STACKS
+	return _expect(ok_xin and ok_debt, "tunren_shixin_and_xuezhai")
+
+
+func _test_tunren_xuechang() -> int:
+	var body := Combatant.new("b", "體", Combatant.CombatSide.ALLY, 1, 1, {
+		"max_hp": 40, "hp": 40, "defense": 0, "heart_demon": 0,
+		"skills": BattleState._body_skills(),
+	})
+	var sk: SkillData = body.get_skill("bone_guard")
+	_alter_skill(sk, "噬心", "血償")
+	var state := BattleState.new(2)
+	state.add_combatant(body)
+	state.perform_skill(body, body, sk)
+	var ok_flag: bool = body.has_status(Combatant.STATUS_XUECHANG)
+	var dealt_now: int = body.apply_damage(10, true)
+	var ok_defer: bool = dealt_now == 6 and body.blood_debt == 4
+	var hp_before: int = body.hp
+	var paid: int = body.settle_blood_debt()
+	var ok_settle: bool = paid == 4 and body.hp == hp_before - 4 and body.blood_debt == 0
+	return _expect(ok_flag and ok_defer and ok_settle, "tunren_xuechang")
+
+
+func _test_houtu_nining_huceng_panjian() -> int:
+	var body := Combatant.new("b", "體", Combatant.CombatSide.ALLY, 1, 1, {
+		"max_hp": 30, "defense": 1, "speed": 10, "heart_demon": 0,
+		"skills": BattleState._body_skills(),
+	})
+	var guard: SkillData = body.get_skill("bone_guard")
+	_alter_skill(guard, "泥濘", "護層")
+	var state := BattleState.new(4)
+	state.add_combatant(body)
+	state.perform_skill(body, body, guard)
+	var ok_mud: bool = body.has_status(Combatant.STATUS_MUD) and body.effective_speed() == 9
+	var ok_shield: bool = body.shield_hp >= 3
+	var body2 := Combatant.new("b2", "體2", Combatant.CombatSide.ALLY, 1, 2, {
+		"max_hp": 30, "defense": 0, "heart_demon": 0,
+		"skills": BattleState._body_skills(),
+	})
+	var g2: SkillData = body2.get_skill("bone_guard")
+	_alter_skill(g2, "泥濘", "磐減")
+	var st2 := BattleState.new(5)
+	st2.add_combatant(body2)
+	st2.perform_skill(body2, body2, g2)
+	body2.apply_damage(3, true)
+	var fort: Variant = body2.get_status(Combatant.STATUS_FORTIFY)
+	var ok_pj: bool = (
+		body2.has_status(Combatant.STATUS_PANJIAN)
+		and fort != null
+		and int((fort as Dictionary).get("value", 0)) >= 2
+	)
+	return _expect(ok_mud and ok_shield and ok_pj, "houtu_nining_huceng_panjian")
+
+
+func _test_houtu_bengquan_and_yanmu() -> int:
+	var sword := Combatant.new("s", "劍", Combatant.CombatSide.ALLY, 0, 1, {
+		"max_hp": 30, "attack_power": 10, "defense": 0,
+		"dodge_chance": 0.0, "crit_chance": 0.0, "heart_demon": 0,
+		"skills": BattleState._sword_skills(),
+	})
+	var sk: SkillData = sword.get_skill("smoke_pierce")
+	_alter_skill(sk, "泥濘", "崩拳")
+	var enemy := Combatant.new("e", "敵", Combatant.CombatSide.ENEMY, 2, 1, {
+		"max_hp": 40, "defense": 0, "dodge_chance": 0.0, "crit_chance": 0.0,
+	})
+	var state := BattleState.new(9)
+	state.add_combatant(sword)
+	state.add_combatant(enemy)
+	var ok_range: bool = sk.range_max == 3
+	state.perform_skill(sword, enemy, sk)
+	var ok_step: bool = sword.grid_x == 1
+	var body := Combatant.new("b", "體", Combatant.CombatSide.ALLY, 1, 0, {
+		"max_hp": 30, "attack_power": 8, "heart_demon": 0,
+		"dodge_chance": 0.0, "crit_chance": 0.0,
+		"skills": BattleState._body_skills(),
+	})
+	var punch: SkillData = body.get_skill("pulse_fist")
+	_alter_skill(punch, "泥濘", "掩目")
+	var ok_yan: bool = is_equal_approx(punch.yanmu_dodge, GameSession.HOUTU_YANMU_DODGE)
+	var rng := RandomNumberGenerator.new()
+	var saw_dodge := false
+	var saw_plain_hit := false
+	for i in range(24):
+		rng.seed = i + 1
+		if CombatMath.roll_hit(rng, enemy, 0.0):
+			saw_plain_hit = true
+		rng.seed = i + 1
+		if not CombatMath.roll_hit(rng, enemy, 0.95):
+			saw_dodge = true
+	return _expect(ok_range and ok_step and ok_yan and saw_dodge and saw_plain_hit, "houtu_bengquan_and_yanmu")
+
+
+func _test_kugong_yingji_xumo_chengdi() -> int:
+	var alch := Combatant.new("a", "藥", Combatant.CombatSide.ALLY, 0, 1, {
+		"max_hp": 22, "heart_demon": 4, "max_heart_demon": 100,
+		"skills": BattleState._alchemy_skills(),
+	})
+	var tgt := Combatant.new("t", "傷", Combatant.CombatSide.ALLY, 0, 2, {
+		"max_hp": 20, "hp": 18, "heart_demon": 20, "max_heart_demon": 100,
+	})
+	var heal: SkillData = alch.get_skill("life_dregs")
+	_alter_skill(heal, "汞逆", "盈劑")
+	var state := BattleState.new(6)
+	state.add_combatant(alch)
+	state.add_combatant(tgt)
+	state.perform_skill(alch, tgt, heal)
+	var ok_over: bool = tgt.hp == 20 and tgt.shield_hp > 0
+	var ok_nini: bool = alch.heart_demon >= 4 + GameSession.KUGONG_NINI_DEMON
+	var heal2: SkillData = SkillData.make_heal("life_dregs", "續命散", "測", 7)
+	heal2.heal_heart_demon = 3
+	_alter_skill(heal2, "汞逆", "續汞")
+	tgt.hp = 10
+	tgt.pending_heal = 0
+	state.perform_skill(alch, tgt, heal2)
+	var pending: int = tgt.pending_heal
+	var ok_pend: bool = pending >= 1
+	state._settle_turn_start_debts(tgt)
+	var ok_xumo: bool = tgt.pending_heal == 0 and tgt.hp > 10
+	var heal3: SkillData = SkillData.make_heal("life_dregs", "續命散", "測", 7)
+	heal3.heal_heart_demon = 3
+	_alter_skill(heal3, "汞逆", "澄滴")
+	tgt.heart_demon = 20
+	var d1: int = tgt.heart_demon
+	state.perform_skill(alch, tgt, heal3)
+	var ok_cheng: bool = tgt.heart_demon <= d1 - 3 - GameSession.KUGONG_CHENGDI_DEMON
+	return _expect(ok_over and ok_nini and ok_pend and ok_xumo and ok_cheng, "kugong_yingji_xumo_chengdi")

@@ -36,243 +36,192 @@ theme_override_constants/margin_bottom = 6
 layout_mode = 2
 theme_override_constants/separation = 3
 
-[node name="Header" type="VBoxContainer" parent="Margin/VBox"]
-custom_minimum_size = Vector2(0, 74)
+[node name="Header" type="HBoxContainer" parent="Margin/VBox"]
+custom_minimum_size = Vector2(0, 32)
 layout_mode = 2
 size_flags_vertical = 0
-theme_override_constants/separation = 0
+theme_override_constants/separation = 8
 
-[node name="TitleRow" type="HBoxContainer" parent="Margin/VBox/Header"]
-custom_minimum_size = Vector2(0, 22)
-layout_mode = 2
-size_flags_vertical = 0
-theme_override_constants/separation = 12
-
-[node name="Title" type="Label" parent="Margin/VBox/Header/TitleRow"]
-custom_minimum_size = Vector2(160, 22)
+[node name="StageLabel" type="Label" parent="Margin/VBox/Header"]
+custom_minimum_size = Vector2(168, 24)
 layout_mode = 2
 size_flags_horizontal = 0
 size_flags_vertical = 1
-theme_override_colors/font_color = Color(0.85, 0.75, 0.55, 1)
-theme_override_font_sizes/font_size = 18
-text = "護道錄 · 秘境戰鬥"
+theme_override_colors/font_color = Color(0.29, 0.37, 0.38, 1)
+theme_override_font_sizes/font_size = 13
+text = "第一關．廢徑遭遇"
 vertical_alignment = 1
 
-[node name="StageLabel" type="Label" parent="Margin/VBox/Header/TitleRow"]
-custom_minimum_size = Vector2(0, 22)
+[node name="TurnOrderRow" type="HBoxContainer" parent="Margin/VBox/Header"]
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 1
-theme_override_colors/font_color = Color(0.7, 0.55, 0.45, 1)
-theme_override_font_sizes/font_size = 13
-text = "關卡 1/3"
-vertical_alignment = 1
-
-[node name="ResetButton" type="Button" parent="Margin/VBox/Header/TitleRow"]
-custom_minimum_size = Vector2(88, 22)
-layout_mode = 2
-text = "重置戰役"
+theme_override_constants/separation = 4
 
 [node name="StatusLabel" type="Label" parent="Margin/VBox/Header"]
-custom_minimum_size = Vector2(0, 16)
+visible = false
+custom_minimum_size = Vector2(0, 0)
 layout_mode = 2
-size_flags_vertical = 0
-theme_override_colors/font_color = Color(0.78, 0.72, 0.62, 1)
-theme_override_font_sizes/font_size = 14
-text = "第 1 回合"
-vertical_alignment = 1
+text = ""
 
 [node name="AvgDemonLabel" type="Label" parent="Margin/VBox/Header"]
-custom_minimum_size = Vector2(0, 14)
+visible = false
+custom_minimum_size = Vector2(0, 0)
 layout_mode = 2
-size_flags_vertical = 0
-theme_override_colors/font_color = Color(0.7, 0.55, 0.72, 1)
-theme_override_font_sizes/font_size = 12
-text = "隊重心魔 平均 —"
-vertical_alignment = 1
+text = ""
 
-[node name="HintLabel" type="Label" parent="Margin/VBox/Header"]
-custom_minimum_size = Vector2(0, 16)
+[node name="ResetButton" type="Button" parent="Margin/VBox/Header"]
+custom_minimum_size = Vector2(64, 24)
 layout_mode = 2
-size_flags_vertical = 0
-theme_override_colors/font_color = Color(0.65, 0.6, 0.55, 1)
-theme_override_font_sizes/font_size = 13
-text = "點選我方單位"
-vertical_alignment = 1
-
-[node name="TurnOrderLabel" type="Label" parent="Margin/VBox/Header"]
-custom_minimum_size = Vector2(0, 16)
-layout_mode = 2
-size_flags_vertical = 0
-theme_override_colors/font_color = Color(0.58, 0.72, 0.7, 1)
-theme_override_font_sizes/font_size = 12
-text = "速度序："
-vertical_alignment = 1
+size_flags_vertical = 1
+text = "重置"
 
 [node name="Battlefield" type="Control" parent="Margin/VBox"]
-custom_minimum_size = Vector2(0, 240)
+custom_minimum_size = Vector2(0, 360)
 layout_mode = 2
 size_flags_vertical = 3
 clip_contents = true
-
-[node name="SkillPanel" type="PanelContainer" parent="Margin/VBox"]
-custom_minimum_size = Vector2(0, 116)
-layout_mode = 2
-size_flags_vertical = 0
-clip_contents = true
-
-[node name="SkillMargin" type="MarginContainer" parent="Margin/VBox/SkillPanel"]
-layout_mode = 2
-theme_override_constants/margin_left = 8
-theme_override_constants/margin_top = 4
-theme_override_constants/margin_right = 8
-theme_override_constants/margin_bottom = 4
-
-[node name="SkillHBox" type="HBoxContainer" parent="Margin/VBox/SkillPanel/SkillMargin"]
-layout_mode = 2
-theme_override_constants/separation = 16
-
-[node name="SkillLeft" type="VBoxContainer" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox"]
-custom_minimum_size = Vector2(196, 0)
-layout_mode = 2
-size_flags_horizontal = 0
-size_flags_vertical = 3
-theme_override_constants/separation = 6
-
-[node name="SkillUnitLabel" type="Label" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft"]
-custom_minimum_size = Vector2(0, 20)
-layout_mode = 2
-size_flags_vertical = 0
-theme_override_colors/font_color = Color(0.82, 0.74, 0.58, 1)
-theme_override_font_sizes/font_size = 15
-text = "技能"
-vertical_alignment = 1
-
-[node name="SkillButtons" type="HBoxContainer" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft"]
-custom_minimum_size = Vector2(0, 44)
-layout_mode = 2
-size_flags_vertical = 0
-theme_override_constants/separation = 8
-
-[node name="SkillActions" type="HBoxContainer" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft"]
-custom_minimum_size = Vector2(0, 28)
-layout_mode = 2
-size_flags_vertical = 0
-theme_override_constants/separation = 8
-
-[node name="UseSkillButton" type="Button" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft/SkillActions"]
-visible = false
-custom_minimum_size = Vector2(88, 28)
-layout_mode = 2
-disabled = true
-text = "使用"
-
-[node name="CancelSkillButton" type="Button" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox/SkillLeft/SkillActions"]
-custom_minimum_size = Vector2(88, 28)
-layout_mode = 2
-text = "取消"
-
-[node name="SkillDesc" type="RichTextLabel" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox"]
-custom_minimum_size = Vector2(200, 0)
-layout_mode = 2
-size_flags_horizontal = 3
-size_flags_vertical = 3
-theme_override_colors/default_color = Color(0.72, 0.66, 0.58, 1)
-theme_override_font_sizes/normal_font_size = 13
-bbcode_enabled = true
-fit_content = false
-scroll_active = true
-text = "等待行動…"
-
-[node name="ItemBag" type="VBoxContainer" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox"]
-custom_minimum_size = Vector2(220, 0)
-layout_mode = 2
-size_flags_horizontal = 0
-size_flags_vertical = 3
-theme_override_constants/separation = 2
-
-[node name="ItemBagTitle" type="Label" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox/ItemBag"]
-custom_minimum_size = Vector2(0, 16)
-layout_mode = 2
-theme_override_colors/font_color = Color(0.7, 0.62, 0.5, 1)
-theme_override_font_sizes/font_size = 11
-text = "物品"
-vertical_alignment = 1
-
-[node name="ItemGrid" type="GridContainer" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox/ItemBag"]
-custom_minimum_size = Vector2(220, 56)
-layout_mode = 2
-size_flags_vertical = 3
-theme_override_constants/h_separation = 3
-theme_override_constants/v_separation = 3
-columns = 5
-
-[node name="OtherActions" type="HBoxContainer" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox"]
-custom_minimum_size = Vector2(220, 0)
-layout_mode = 2
-size_flags_horizontal = 0
-size_flags_vertical = 3
-theme_override_constants/separation = 6
-alignment = 1
-
-[node name="SacrificeButton" type="Button" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions"]
-custom_minimum_size = Vector2(72, 36)
-layout_mode = 2
-size_flags_vertical = 4
-text = "獻祭"
-
-[node name="MoveButton" type="Button" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions"]
-custom_minimum_size = Vector2(56, 32)
-layout_mode = 2
-size_flags_vertical = 4
-text = "移動"
-
-[node name="SkipButton" type="Button" parent="Margin/VBox/SkillPanel/SkillMargin/SkillHBox/OtherActions"]
-custom_minimum_size = Vector2(56, 32)
-layout_mode = 2
-size_flags_vertical = 4
-text = "調息"
 
 [node name="Bottom" type="HBoxContainer" parent="Margin/VBox"]
-custom_minimum_size = Vector2(0, 92)
+custom_minimum_size = Vector2(0, 180)
 layout_mode = 2
 size_flags_vertical = 0
 clip_contents = true
-theme_override_constants/separation = 10
+theme_override_constants/separation = 8
 
 [node name="ActorPanel" type="PanelContainer" parent="Margin/VBox/Bottom"]
-custom_minimum_size = Vector2(260, 0)
+custom_minimum_size = Vector2(248, 0)
 layout_mode = 2
 size_flags_horizontal = 0
 size_flags_vertical = 3
 
 [node name="ActorInfo" type="RichTextLabel" parent="Margin/VBox/Bottom/ActorPanel"]
-custom_minimum_size = Vector2(240, 84)
+custom_minimum_size = Vector2(232, 0)
 layout_mode = 2
 size_flags_vertical = 3
-theme_override_colors/default_color = Color(0.78, 0.74, 0.66, 1)
+theme_override_colors/default_color = Color(0.17, 0.18, 0.2, 1)
 theme_override_font_sizes/normal_font_size = 12
 bbcode_enabled = true
 fit_content = false
 scroll_active = true
 
-[node name="LogPanel" type="PanelContainer" parent="Margin/VBox/Bottom"]
+[node name="CommandPanel" type="PanelContainer" parent="Margin/VBox/Bottom"]
 layout_mode = 2
 size_flags_horizontal = 3
 size_flags_vertical = 3
+clip_contents = true
 
-[node name="Log" type="RichTextLabel" parent="Margin/VBox/Bottom/LogPanel"]
-custom_minimum_size = Vector2(0, 84)
+[node name="CommandMargin" type="MarginContainer" parent="Margin/VBox/Bottom/CommandPanel"]
 layout_mode = 2
+theme_override_constants/margin_left = 6
+theme_override_constants/margin_top = 4
+theme_override_constants/margin_right = 6
+theme_override_constants/margin_bottom = 4
+
+[node name="CommandHBox" type="HBoxContainer" parent="Margin/VBox/Bottom/CommandPanel/CommandMargin"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="CommandVBox" type="VBoxContainer" parent="Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox"]
+custom_minimum_size = Vector2(248, 0)
+layout_mode = 2
+size_flags_horizontal = 0
 size_flags_vertical = 3
-theme_override_colors/default_color = Color(0.8, 0.75, 0.65, 1)
+theme_override_constants/separation = 6
+
+[node name="SkillButtons" type="HBoxContainer" parent="Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox/CommandVBox"]
+custom_minimum_size = Vector2(0, 56)
+layout_mode = 2
+size_flags_vertical = 0
+theme_override_constants/separation = 8
+alignment = 0
+
+[node name="ActionRow" type="HBoxContainer" parent="Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox/CommandVBox"]
+custom_minimum_size = Vector2(0, 32)
+layout_mode = 2
+size_flags_vertical = 0
+theme_override_constants/separation = 6
+alignment = 0
+
+[node name="MoveButton" type="Button" parent="Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox/CommandVBox/ActionRow"]
+custom_minimum_size = Vector2(52, 30)
+layout_mode = 2
+size_flags_vertical = 4
+text = "移動"
+
+[node name="SkipButton" type="Button" parent="Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox/CommandVBox/ActionRow"]
+custom_minimum_size = Vector2(52, 30)
+layout_mode = 2
+size_flags_vertical = 4
+text = "調息"
+
+[node name="SacrificeButton" type="Button" parent="Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox/CommandVBox/ActionRow"]
+custom_minimum_size = Vector2(56, 30)
+layout_mode = 2
+size_flags_vertical = 4
+text = "獻祭"
+
+[node name="CancelSkillButton" type="Button" parent="Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox/CommandVBox/ActionRow"]
+custom_minimum_size = Vector2(52, 30)
+layout_mode = 2
+text = "取消"
+
+[node name="UseSkillButton" type="Button" parent="Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox/CommandVBox/ActionRow"]
+visible = false
+custom_minimum_size = Vector2(52, 30)
+layout_mode = 2
+disabled = true
+text = "使用"
+
+[node name="HintLabel" type="Label" parent="Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox/CommandVBox"]
+visible = false
+custom_minimum_size = Vector2(0, 0)
+layout_mode = 2
+size_flags_vertical = 0
+theme_override_colors/font_color = Color(0.43, 0.45, 0.44, 1)
+theme_override_font_sizes/font_size = 11
+text = ""
+clip_text = true
+vertical_alignment = 1
+
+[node name="SkillDesc" type="RichTextLabel" parent="Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox"]
+custom_minimum_size = Vector2(120, 0)
+layout_mode = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
+theme_override_colors/default_color = Color(0.29, 0.37, 0.38, 1)
+theme_override_font_sizes/normal_font_size = 13
 bbcode_enabled = true
-scroll_following = true
 fit_content = false
 scroll_active = true
+text = ""
+
+[node name="ItemVBox" type="VBoxContainer" parent="Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox"]
+custom_minimum_size = Vector2(176, 0)
+layout_mode = 2
+size_flags_horizontal = 0
+size_flags_vertical = 3
+theme_override_constants/separation = 4
+
+[node name="ItemBagTitle" type="Label" parent="Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox/ItemVBox"]
+custom_minimum_size = Vector2(0, 16)
+layout_mode = 2
+theme_override_colors/font_color = Color(0.43, 0.45, 0.44, 1)
+theme_override_font_sizes/font_size = 11
+text = "物品"
+vertical_alignment = 1
+
+[node name="ItemGrid" type="GridContainer" parent="Margin/VBox/Bottom/CommandPanel/CommandMargin/CommandHBox/ItemVBox"]
+custom_minimum_size = Vector2(176, 68)
+layout_mode = 2
+size_flags_horizontal = 0
+size_flags_vertical = 0
+theme_override_constants/h_separation = 4
+theme_override_constants/v_separation = 4
+columns = 5
 
 [node name="InspectPanel" type="PanelContainer" parent="Margin/VBox/Bottom"]
-custom_minimum_size = Vector2(280, 0)
+custom_minimum_size = Vector2(248, 0)
 layout_mode = 2
 size_flags_horizontal = 0
 size_flags_vertical = 3
@@ -281,9 +230,9 @@ clip_contents = true
 [node name="InspectMargin" type="MarginContainer" parent="Margin/VBox/Bottom/InspectPanel"]
 layout_mode = 2
 theme_override_constants/margin_left = 8
-theme_override_constants/margin_top = 6
+theme_override_constants/margin_top = 4
 theme_override_constants/margin_right = 8
-theme_override_constants/margin_bottom = 6
+theme_override_constants/margin_bottom = 4
 
 [node name="InspectVBox" type="VBoxContainer" parent="Margin/VBox/Bottom/InspectPanel/InspectMargin"]
 layout_mode = 2
@@ -292,16 +241,16 @@ theme_override_constants/separation = 4
 [node name="InspectTitle" type="Label" parent="Margin/VBox/Bottom/InspectPanel/InspectMargin/InspectVBox"]
 custom_minimum_size = Vector2(0, 18)
 layout_mode = 2
-theme_override_colors/font_color = Color(0.75, 0.55, 0.5, 1)
+theme_override_colors/font_color = Color(0.55, 0.24, 0.2, 1)
 theme_override_font_sizes/font_size = 13
 text = "點選敵方查看"
 vertical_alignment = 1
 
 [node name="InspectStats" type="RichTextLabel" parent="Margin/VBox/Bottom/InspectPanel/InspectMargin/InspectVBox"]
-custom_minimum_size = Vector2(0, 48)
+custom_minimum_size = Vector2(0, 36)
 layout_mode = 2
-size_flags_vertical = 0
-theme_override_colors/default_color = Color(0.78, 0.72, 0.66, 1)
+size_flags_vertical = 3
+theme_override_colors/default_color = Color(0.17, 0.18, 0.2, 1)
 theme_override_font_sizes/normal_font_size = 11
 bbcode_enabled = true
 fit_content = false
